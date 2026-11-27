@@ -18,7 +18,9 @@ def fake_pilot(monkeypatch):
 
 def test_returns_result_after_time_limit():
     result = run.run_episode(seed=0, decide="none", seconds=0.5)
-    assert result == {"finished": False, "collisions": 0, "time_s": 0.5, "max_x_m": 0.0}
+    start_x = Sim(0).drone_state["pos"][0]  # 출발 위치는 시드마다 다르다
+    assert result.pop("max_x_m") == pytest.approx(start_x, abs=0.01)
+    assert result == {"finished": False, "collisions": 0, "time_s": 0.5}
 
 
 def test_decides_at_most_three_times_per_second(monkeypatch):

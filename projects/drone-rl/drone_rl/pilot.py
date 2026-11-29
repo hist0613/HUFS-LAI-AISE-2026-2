@@ -261,11 +261,12 @@ class PositionController:
 
 
 class Pilot:
-    """Execute hold_course, gap_left, gap_right and brake each physics step.
+    """Execute course, gap, climb and brake maneuvers each physics step.
 
     Latch initial height/yaw until reset. Gap entry shifts the lateral path 1 m;
     repeating the same action keeps that path, rather than accumulating shifts.
-    obs is reserved for climb/target guidance. No obstacle reflex is provided.
+    Climb targets cruise height +0.9 m for the team's low beams, then returns.
+    Range bands do not certify vertical clearance; this is not a general planner.
     """
 
     def __init__(self, model):
@@ -276,12 +277,13 @@ class Pilot:
         """Clear all maneuver/episode targets before starting a new episode."""
         self.position.reset()
         self._maneuver = self._lane = self._height = self._yaw = None
+        self._climb = None  # Entry XYZ, forward clearance point, crossing flag.
 
     def act(self, mv, obs, drone_state):
         """Return four motor thrusts using the team's maneuver/state interface."""
-        if mv in ("climb", "reacquire"):
+        if mv == "reacquire":
             raise NotImplementedError(f"Maneuver {mv!r} is not implemented yet")
-        if mv not in ("hold_course", "gap_left", "gap_right", "brake"):
+        if mv not in ("hold_course", "gap_left", "gap_right", "climb", "brake"):
             raise ValueError(f"Unknown maneuver: {mv!r}")
         if not isinstance(obs, dict):
             raise ValueError("Expected an observation dict")
@@ -293,13 +295,38 @@ class Pilot:
             rotation = np.empty(9)
             mujoco.mju_quat2Mat(rotation, quat)
             yaw = float(np.arctan2(rotation[3], rotation[0]))
-        lane = self._lane
+        forward = np.array([np.cos(yaw), np.sin(yaw)])
+        left = np.array([-forward[1], forward[0]])
+        lane, climb = self._lane, self._climb
+        if mv != "brake" and (mv == "climb" or climb is not None):
+            ranges = np.asarray([obs.get("path_ahead_m"), obs.get("free_ahead_above_m")], dtype=float)
+            if ranges.shape != (2,) or not np.isfinite(ranges).all() or np.any((ranges < 0) | (ranges > 25)):
+                raise ValueError("Climb needs finite path/above ranges in [0, 25] m")
+            ahead, above = ranges
+            if climb is None and 0.8 < ahead < 3.0 and above >= 3.0:
+                climb = (pos.copy(), float(pos[:2] @ forward + ahead + 1.0), False)
+            if climb is None:
+                mv = "brake" if ahead < 3.0 else "hold_course"
+            else:
+                entry, clear_at, crossing = climb
+                crossing = crossing or pos[2] >= height + 0.82
+                climb = (entry, clear_at, crossing)
+                if above < 3.0 or (crossing and ahead <= 0.8):
+                    mv = "brake"
+                elif crossing and pos[:2] @ forward >= clear_at:
+                    climb, mv = None, "hold_course"
+                else:
+                    mv = "climb"  # Keep height even if the next decision says hold_course.
         if mv == "brake":
             ctrl = self.position.brake(drone_state)
+        elif mv == "climb" and not climb[2]:
+            target = climb[0].copy()
+            target[2] = height + 0.9
+            ctrl = self.position.act(target, drone_state, yaw)
         else:
-            forward = np.array([np.cos(yaw), np.sin(yaw)])
-            left = np.array([-forward[1], forward[0]])
-            if mv != self._maneuver:
+            if mv == "climb":
+                lane = climb[0][:2]
+            elif mv != self._maneuver:
                 offset = {"hold_course": 0, "gap_left": 1, "gap_right": -1}[mv]
                 lane = pos[:2].copy() + offset * left
             with np.errstate(over="ignore", invalid="ignore"):
@@ -307,10 +334,14 @@ class Pilot:
             if not np.isfinite(lateral_error):
                 raise ValueError("Lateral position error is too large to represent")
             lateral_speed = np.clip(0.6 * lateral_error, -0.6, 0.6)
-            forward_speed = 1.0 if mv == "hold_course" else 0.6
+            forward_speed = 1.0 if mv == "hold_course" else 0.5 if mv == "climb" else 0.6
+            if mv == "climb" and pos[2] < height + 0.75:
+                forward_speed = 0.0
             velocity = forward_speed * forward + lateral_speed * left
-            ctrl = self.position.velocity.act(velocity, height, drone_state, yaw)
+            target_height = height + 0.9 if mv == "climb" else height
+            ctrl = self.position.velocity.act(velocity, target_height, drone_state, yaw)
             self.position.reset()  # Leaving brake allows a new anchor next time.
         # Commit targets only after the complete request has been validated.
         self._maneuver, self._lane, self._height, self._yaw = mv, lane, height, yaw
+        self._climb = climb
         return ctrl

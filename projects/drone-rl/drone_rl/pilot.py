@@ -266,6 +266,7 @@ class Pilot:
     Latch initial height/yaw until reset. Gap entry shifts the lateral path 1 m;
     repeating the same action keeps that path, rather than accumulating shifts.
     Climb targets cruise height +0.9 m for the team's low beams, then returns.
+    Close obstacles trigger a latched 0.5 m retreat while retaining climb height.
     Range bands do not certify vertical clearance; this is not a general planner.
     """
 
@@ -278,6 +279,7 @@ class Pilot:
         self.position.reset()
         self._maneuver = self._lane = self._height = self._yaw = None
         self._climb = None  # Entry XYZ, forward clearance point, crossing flag.
+        self._backoff = None
 
     def act(self, mv, obs, drone_state):
         """Return four motor thrusts using the team's maneuver/state interface."""
@@ -298,12 +300,13 @@ class Pilot:
         forward = np.array([np.cos(yaw), np.sin(yaw)])
         left = np.array([-forward[1], forward[0]])
         lane, climb = self._lane, self._climb
+        backoff = self._backoff
         if mv != "brake" and (mv == "climb" or climb is not None):
             ranges = np.asarray([obs.get("path_ahead_m"), obs.get("free_ahead_above_m")], dtype=float)
             if ranges.shape != (2,) or not np.isfinite(ranges).all() or np.any((ranges < 0) | (ranges > 25)):
                 raise ValueError("Climb needs finite path/above ranges in [0, 25] m")
             ahead, above = ranges
-            if climb is None and 0.8 < ahead < 3.0 and above >= 3.0:
+            if climb is None and ahead < 3.0 and above >= 3.0:
                 climb = (pos.copy(), float(pos[:2] @ forward + ahead + 1.0), False)
             if climb is None:
                 mv = "brake" if ahead < 3.0 else "hold_course"
@@ -311,16 +314,23 @@ class Pilot:
                 entry, clear_at, crossing = climb
                 crossing = crossing or pos[2] >= height + 0.82
                 climb = (entry, clear_at, crossing)
-                if above < 3.0 or (crossing and ahead <= 0.8):
+                if above < 3.0:
                     mv = "brake"
-                elif crossing and pos[:2] @ forward >= clear_at:
-                    climb, mv = None, "hold_course"
                 else:
-                    mv = "climb"  # Keep height even if the next decision says hold_course.
+                    if ahead <= 0.8 and backoff is None:
+                        backoff = pos.copy()
+                        backoff[:2] -= 0.5 * forward
+                    if (backoff is not None and ahead >= 1.1 and pos[2] >= height + 0.82
+                            and np.linalg.norm(pos[:2] - backoff[:2]) < 0.1):
+                        backoff = None
+                    if crossing and backoff is None and pos[:2] @ forward >= clear_at:
+                        climb, mv = None, "hold_course"
+                    else:
+                        mv = "climb"  # Keep height even if the next decision says hold_course.
         if mv == "brake":
             ctrl = self.position.brake(drone_state)
-        elif mv == "climb" and not climb[2]:
-            target = climb[0].copy()
+        elif mv == "climb" and (backoff is not None or not climb[2]):
+            target = (backoff if backoff is not None else climb[0]).copy()
             target[2] = height + 0.9
             ctrl = self.position.act(target, drone_state, yaw)
         else:
@@ -344,4 +354,5 @@ class Pilot:
         # Commit targets only after the complete request has been validated.
         self._maneuver, self._lane, self._height, self._yaw = mv, lane, height, yaw
         self._climb = climb
+        self._backoff = backoff
         return ctrl

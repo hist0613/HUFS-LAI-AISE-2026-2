@@ -1,17 +1,16 @@
 """드론을 코스 출발부터 끝까지 날리고 완주 여부, 충돌 횟수, 걸린 시간을 센다."""
 
 import argparse
+from contextlib import nullcontext
 
-import imageio.v2 as imageio
-
-from drone_rl import pilot
 from drone_rl.judge import judge
+from drone_rl.pilot import Pilot
+from drone_rl.recording import record, save_mp4
 from drone_rl.rule import rule
 from drone_rl.sensors import observe
 from drone_rl.sim import Sim
 
 DECISIONS_PER_S = 3  # 판단은 1초에 최대 3번만 부르고, 조종은 시뮬레이션 한 스텝마다 한다
-VIDEO_FPS = 25
 
 
 def run_episode(seed, decide, seconds, video=None):
@@ -19,31 +18,36 @@ def run_episode(seed, decide, seconds, video=None):
     if decide not in ("none", "rule", "laya"):
         raise ValueError(f"decide는 none, rule, laya 중 하나여야 한다: {decide!r}")
     sim = Sim(seed)
+    pilot = Pilot(sim.model)
     if decide == "laya":
         import laya  # torch까지 불러와서 느리니 Laya를 쓸 때만 불러온다
         model = laya.load("convaiinnovations/laya", subfolder="multilingual")
-    writer = imageio.get_writer(video, fps=VIDEO_FPS) if video else None
     finish_x = float(sim.model.geom("finish_beam").pos[0])
     max_x = float(sim.drone_state["pos"][0])
     mv = "hold_course"  # 판단 없음이면 끝까지 이 행동으로 난다
-    next_decide_s = next_frame_s = 0.0
+    answer = {}  # 가장 최근 판단 결과. 영상에 함께 보여 준다
+    next_decide_s = 0.0
 
-    while sim.t < seconds and max_x <= finish_x:
-        obs = observe(sim)
-        if sim.t >= next_decide_s:
-            if decide == "rule":
-                mv, _, _ = rule(obs)
-            elif decide == "laya":
-                mv = judge(obs, model)["maneuver"]
-            next_decide_s += 1 / DECISIONS_PER_S
-        sim.step(pilot.act(mv, obs, sim.drone_state))
-        max_x = max(max_x, float(sim.drone_state["pos"][0]))
-        if video and sim.t >= next_frame_s:
-            writer.append_data(pilot.record(sim))
-            next_frame_s += 1 / VIDEO_FPS
-
-    if video:
-        writer.close()
+    with (save_mp4(video) if video else nullcontext()) as writer:
+        frames = record(sim, hud=True) if video else None
+        while sim.t < seconds and max_x <= finish_x:
+            obs = observe(sim)
+            if sim.t >= next_decide_s:
+                if decide == "rule":
+                    mv, risk, lost = rule(obs)
+                    answer = {"maneuver": mv, "risk": risk, "target_truly_lost": lost}
+                elif decide == "laya":
+                    answer = judge(obs, model)
+                    mv = answer["maneuver"]
+                next_decide_s += 1 / DECISIONS_PER_S
+            if video:
+                frame = frames.capture(decision=answer, applied=mv, observation=obs, source=decide)
+                if frame is not None:  # 화면은 1초에 30장만 나오고, 그 사이에는 None이 온다
+                    writer.append_data(frame)
+            sim.step(pilot.act(mv, obs, sim.drone_state))
+            max_x = max(max_x, float(sim.drone_state["pos"][0]))
+        if video:
+            frames.close()
     return {"finished": max_x > finish_x, "collisions": sim.collisions,
             "time_s": round(sim.t, 2), "max_x_m": round(max_x, 2)}
 

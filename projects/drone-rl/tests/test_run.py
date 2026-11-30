@@ -1,25 +1,13 @@
-"""run.py 시험. 수찬님의 pilot.act와 pilot.record가 아직 없어서 가짜로 바꿔 끼운다."""
+"""run.py 시험."""
 
-import numpy as np
-import pytest
-
-from drone_rl import pilot, run
+from drone_rl import run
 from drone_rl.sim import Sim
-
-HOVER_N = 3.25  # X2 무게를 모터 4개가 똑같이 나눠 드는 추력
-
-
-@pytest.fixture(autouse=True)
-def fake_pilot(monkeypatch):
-    # 모터 4개에 같은 추력을 주면 드론이 제자리에 떠 있는다.
-    monkeypatch.setattr(pilot, "act", lambda mv, obs, state: np.full(4, HOVER_N), raising=False)
-    monkeypatch.setattr(pilot, "record", lambda sim: np.zeros((48, 64, 3), np.uint8), raising=False)
 
 
 def test_returns_result_after_time_limit():
     result = run.run_episode(seed=0, decide="none", seconds=0.5)
     start_x = Sim(0).drone_state["pos"][0]  # 출발 위치는 시드마다 다르다
-    assert result.pop("max_x_m") == pytest.approx(start_x, abs=0.01)
+    assert result.pop("max_x_m") > start_x  # 판단 없음이면 앞으로 곧장 난다
     assert result == {"finished": False, "collisions": 0, "time_s": 0.5}
 
 

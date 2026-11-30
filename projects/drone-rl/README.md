@@ -45,6 +45,7 @@
 | 판단 | `rule.py`, `judge.py` | 장면 요약을 보고 행동 6개 중 하나를 고름 | 1초에 최대 3번 |
 | 조종 | `pilot.py` | 행동 → 목표 속도 → 자세를 잡으며 모터 4개 추력 결정 | 2 ms마다 |
 | 실행 | `run.py` | 위 셋을 이어 출발부터 끝까지 날리고 결과를 셈 | |
+| 영상 | `recording.py` | 비행 화면 옆에 장면 요약과 판단을 함께 그려 mp4로 저장 (`--video`) | 1초에 30장 |
 
 ## 코스
 
@@ -122,7 +123,7 @@ python -m pytest                                          # 테스트
 
 | 이름 | 맡은 부분 |
 |---|---|
-| 최서연 | 시뮬레이터와 코스(`sim.py`), 센서와 장면 요약(`sensors.py`) |
+| 최서연 | 시뮬레이터와 코스(`sim.py`), 센서와 장면 요약(`sensors.py`), 비행 영상 기록(`recording.py`) |
 | 양수찬 | X2 비행 조종: 모터 배분, 자세 안정화, 고도 유지, 속도 추종, 행동 6개(`pilot.py`) |
 | 이승호 | 규칙 판단과 Laya 판단(`rule.py`, `judge.py`), 판단 루프와 통합(`run.py`), 설치 가이드 |
 
@@ -140,6 +141,6 @@ python -m pytest                                          # 테스트
 ## 감사의 말
 
 - **Skydio X2 모델**: [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/main/skydio_x2) (Skydio 제공, Apache-2.0)
-- **jev-drone**: 코스 구성, 행동 6개, 장면 요약 방식(카메라 설정값 포함), 판단·조종을 나누는 구조를 [jev-drone](https://github.com/RomanSlack/jev-drone)에서 참고했습니다. 코드는 가져오지 않고 새로 작성했습니다.
+- **jev-drone**: 코스 구성, 행동 6개, 장면 요약 방식(카메라 설정값 포함), 판단·조종을 나누는 구조, 비행 영상 화면 구성을 [jev-drone](https://github.com/RomanSlack/jev-drone)에서 참고했습니다. 코드는 가져오지 않고 새로 작성했습니다.
 - **Laya**: [convaiinnovations/laya](https://huggingface.co/convaiinnovations/laya)
 - **MuJoCo**: [google-deepmind/mujoco](https://github.com/google-deepmind/mujoco)

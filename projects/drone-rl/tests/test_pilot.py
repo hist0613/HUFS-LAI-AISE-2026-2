@@ -893,3 +893,35 @@ def test_close_climb_retreat_is_bounded(pilot_model, pilot_data, maneuver_obs, a
     assert abs(d.qpos[0] - (entry - .5)) < .05
     assert abs(d.qpos[2] - 2.4) < .05
     assert pilot._maneuver == "climb" and np.linalg.norm(d.qvel[:3]) < .05
+
+
+@pytest.mark.parametrize("yaw", [0, 90])
+@pytest.mark.parametrize("mv,side", [("gap_left", 1), ("gap_right", -1)])
+@pytest.mark.parametrize("ahead", [.5, 2])
+@pytest.mark.parametrize("delay", [0, 2.5])
+def test_gap_during_climb_and_retreat(pilot_model, pilot_data, maneuver_obs, yaw, mv, side, ahead, delay):
+    m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
+    d.qpos[3:7] = axis_quaternion(2, yaw)
+    angle = np.deg2rad(yaw)
+    forward, left = np.array([np.cos(angle), np.sin(angle)]), np.array([-np.sin(angle), np.cos(angle)])
+    obs = dict(maneuver_obs, path_ahead_m=2)
+    pilot.act("climb", obs, flight_state(d))
+    for _ in range(round(delay / m.opt.timestep)):
+        position_step(m, d, pilot.act("climb", obs, flight_state(d)))
+    entry = d.qpos[:2].copy()
+    obs["path_ahead_m"] = ahead
+    for _ in range(round(4 / m.opt.timestep)):
+        position_step(m, d, pilot.act(mv, obs, flight_state(d)))
+        assert abs((d.qpos[:2] - entry) @ left) < 1.2
+        assert pilot._maneuver == mv and pilot._climb is not None
+    assert .8 < side * ((d.qpos[:2] - entry) @ left) < 1.2
+    assert abs(d.qpos[2] - 2.4) < .05
+    if ahead < .8:
+        assert (d.qpos[:2] - entry) @ forward < -.35
+    for _ in range(round(10 / m.opt.timestep)):
+        position_step(m, d, pilot.act(mv, maneuver_obs, flight_state(d)))
+        assert abs((d.qpos[:2] - entry) @ left) < 1.2
+    # A sideways shift must not prevent retreat release or snap back on climb exit.
+    assert (d.qpos[:2] - entry) @ forward > 3
+    assert abs((d.qpos[:2] - entry) @ left - side) < .1
+    assert pilot._climb is None and abs(d.qpos[2] - 1.5) < .1

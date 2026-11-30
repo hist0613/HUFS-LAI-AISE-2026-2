@@ -266,7 +266,8 @@ class Pilot:
     Latch initial height/yaw until reset. Gap entry shifts the lateral path 1 m;
     repeating the same action keeps that path, rather than accumulating shifts.
     Climb targets cruise height +0.9 m for the team's low beams, then returns.
-    Close obstacles trigger a latched 0.5 m retreat while retaining climb height.
+    Climb height and longitudinal retreat remain compatible with gap commands.
+    Close obstacles trigger a latched 0.5 m retreat; lateral motion stays independent.
     Range bands do not certify vertical clearance; this is not a general planner.
     """
 
@@ -308,6 +309,7 @@ class Pilot:
             ahead, above = ranges
             if climb is None and ahead < 3.0 and above >= 3.0:
                 climb = (pos.copy(), float(pos[:2] @ forward + ahead + 1.0), False)
+                lane = pos[:2].copy()
             if climb is None:
                 mv = "brake" if ahead < 3.0 else "hold_course"
             else:
@@ -321,22 +323,17 @@ class Pilot:
                         backoff = pos.copy()
                         backoff[:2] -= 0.5 * forward
                     if (backoff is not None and ahead >= 1.1 and pos[2] >= height + 0.82
-                            and np.linalg.norm(pos[:2] - backoff[:2]) < 0.1):
+                            and abs(float((pos[:2] - backoff[:2]) @ forward)) < 0.1):
                         backoff = None
                     if crossing and backoff is None and pos[:2] @ forward >= clear_at:
-                        climb, mv = None, "hold_course"
-                    else:
-                        mv = "climb"  # Keep height even if the next decision says hold_course.
+                        climb = None
+                        mv = "hold_course" if mv == "climb" else mv
+                    elif mv not in ("gap_left", "gap_right"):
+                        mv = "climb"  # Retain altitude without suppressing lateral commands.
         if mv == "brake":
             ctrl = self.position.brake(drone_state)
-        elif mv == "climb" and (backoff is not None or not climb[2]):
-            target = (backoff if backoff is not None else climb[0]).copy()
-            target[2] = height + 0.9
-            ctrl = self.position.act(target, drone_state, yaw)
         else:
-            if mv == "climb":
-                lane = climb[0][:2]
-            elif mv != self._maneuver:
+            if mv != self._maneuver and mv != "climb":
                 offset = {"hold_course": 0, "gap_left": 1, "gap_right": -1}[mv]
                 lane = pos[:2].copy() + offset * left
             with np.errstate(over="ignore", invalid="ignore"):
@@ -345,10 +342,13 @@ class Pilot:
                 raise ValueError("Lateral position error is too large to represent")
             lateral_speed = np.clip(0.6 * lateral_error, -0.6, 0.6)
             forward_speed = 1.0 if mv == "hold_course" else 0.5 if mv == "climb" else 0.6
-            if mv == "climb" and pos[2] < height + 0.75:
-                forward_speed = 0.0
+            if climb is not None:
+                anchor = backoff if backoff is not None else climb[0] if not climb[2] else None
+                forward_speed = 0.5 if pos[2] >= height + 0.75 else 0.0
+                if anchor is not None:
+                    forward_speed = np.clip(0.6 * float((anchor[:2] - pos[:2]) @ forward), -0.6, 0.6)
             velocity = forward_speed * forward + lateral_speed * left
-            target_height = height + 0.9 if mv == "climb" else height
+            target_height = height + 0.9 if climb is not None else height
             ctrl = self.position.velocity.act(velocity, target_height, drone_state, yaw)
             self.position.reset()  # Leaving brake allows a new anchor next time.
         # Commit targets only after the complete request has been validated.

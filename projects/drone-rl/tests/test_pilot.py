@@ -721,7 +721,7 @@ def test_pilot_preserves_observation_and_state(pilot_model, pilot_data, maneuver
         np.testing.assert_array_equal(state[key], state_before[key])
 
 
-@pytest.mark.parametrize("mv,error", [("climb", NotImplementedError), ("reacquire", NotImplementedError),
+@pytest.mark.parametrize("mv,error", [("reacquire", NotImplementedError),
                                      ("left", ValueError), (None, ValueError)])
 def test_pilot_rejects_unsupported_actions(pilot_model, pilot_data, maneuver_obs, mv, error):
     with pytest.raises(error):
@@ -746,3 +746,182 @@ def test_pilot_invalid_call_preserves_targets(pilot_model, pilot_data, maneuver_
     for mv in ("brake", "hold_course", "gap_right"):
         np.testing.assert_allclose(pilot.act(mv, maneuver_obs, state),
                                    fresh.act(mv, maneuver_obs, state))
+
+
+def beam_observation(model, data, forward, template):
+    """Measure vertical ray hits; discard threats more than 0.5 m below us."""
+    angles = np.deg2rad(np.linspace(-30, 60, 91))
+    rays = np.cos(angles)[:, None] * np.r_[forward, 0] + np.sin(angles)[:, None] * [0, 0, 1]
+    distances, ids = np.empty(91), np.empty(91, dtype=np.int32)
+    mask = np.zeros(mujoco.mjNGROUP, dtype=np.uint8)
+    mask[1] = 1
+    mujoco.mj_multiRay(model, data, data.qpos[:3], rays.ravel(), mask, True, -1,
+                      ids, distances, None, 91, 25.0)
+    heights, hits = distances * rays[:, 2], (distances >= 0) & (distances <= 25)
+    return dict(template, path_ahead_m=float(distances[hits & (heights > -0.5)].min(initial=25)),
+                free_ahead_above_m=float(distances[hits & (heights >= 0.8) & (heights <= 2.2)].min(initial=25)))
+
+
+@pytest.mark.parametrize("yaw", [0, 90])
+@pytest.mark.parametrize("release_early", [False, True])
+@pytest.mark.parametrize("first,gap,speed", [(2, 6, 1), (.8, 6, 0), (.8, 6, .5), (2, 2, 1)])
+def test_climb_clears_two_beams_and_returns_to_cruise(maneuver_obs, yaw, release_early, first, gap, speed):
+    from robot_descriptions.skydio_x2_mj_description import MJCF_PATH
+
+    spec = mujoco.MjSpec.from_file(MJCF_PATH)
+    spec.option.timestep = 0.002
+    spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[20, 20, .1])
+    angle = np.deg2rad(yaw)
+    forward, left = np.array([np.cos(angle), np.sin(angle)]), np.array([-np.sin(angle), np.cos(angle)])
+    beams = (first, first + gap)
+    for distance in beams:
+        start, end = distance * forward - 5 * left, distance * forward + 5 * left
+        spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[.15],
+                               fromto=[*start, 1.6, *end, 1.6], group=1)
+    m = spec.compile()
+    d, pilot = mujoco.MjData(m), Pilot(m)
+    reset_drone(m, d)
+    d.qpos[2], d.qpos[3:7], d.qvel[:2] = 1.6, axis_quaternion(2, yaw), speed * forward
+    mujoco.mj_forward(m, d)
+    obs, seen, previous = maneuver_obs, set(), "hold_course"
+    crossed, early_clear = set(), False
+    previous_progress = float(d.qpos[:2] @ forward)
+    for step in range(round(30 / m.opt.timestep)):
+        if step % 166 == 0:  # Approximately 3 Hz observations, 500 Hz control.
+            obs = beam_observation(m, d, forward, maneuver_obs)
+        mv = "climb" if obs["path_ahead_m"] < 3 else "hold_course"
+        if release_early and mv == "climb" and previous == "climb":
+            mv = "hold_course"
+        previous = mv
+        position_step(m, d, pilot.act(mv, obs, flight_state(d)))
+        mujoco.mj_forward(m, d)
+        progress = float(d.qpos[:2] @ forward)
+        assert d.qpos[2] < 2.65  # Repeated commands and the second beam do not stack height.
+        for beam in beams:
+            if gap >= 6 and abs(progress - beam) < .5:
+                assert d.qpos[2] > 2.2
+            if previous_progress < beam <= progress:
+                assert d.qpos[2] > 2.2
+                crossed.add(beam)
+            if progress < beam and d.qpos[2] > 2.2 and obs["path_ahead_m"] >= 3:
+                early_clear = True
+        seen.add(mv)
+        previous_progress = progress
+    assert crossed == set(beams) and early_clear and seen == {"climb", "hold_course"}
+    assert progress > beams[-1] + 2 and abs(d.qpos[2] - 1.6) < .1
+
+
+@pytest.mark.parametrize("ahead,above", [(2, 1), (.5, 1), (25, 25)])
+def test_climb_unavailable_does_not_raise_height(pilot_model, pilot_data, maneuver_obs, ahead, above):
+    m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
+    obs = dict(maneuver_obs, path_ahead_m=ahead, free_ahead_above_m=above)
+    for _ in range(round(6 / m.opt.timestep)):
+        position_step(m, d, pilot.act("climb", obs, flight_state(d)))
+        assert abs(d.qpos[2] - 1.5) < .1
+    if ahead < 3:
+        assert np.linalg.norm(d.qpos[:2]) < .1 and np.linalg.norm(d.qvel[:3]) < .1
+    else:
+        assert d.qpos[0] > 4
+
+
+@pytest.mark.parametrize("stop", ["brake", "blocked_above"])
+@pytest.mark.parametrize("ahead", [2, .5])
+def test_climb_pauses_and_resumes_before_descending(pilot_model, pilot_data, maneuver_obs, stop, ahead):
+    m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
+    obs = dict(maneuver_obs, path_ahead_m=ahead)
+    for _ in range(round(3 / m.opt.timestep)):
+        position_step(m, d, pilot.act("climb", obs, flight_state(d)))
+    anchor = d.qpos[:3].copy()
+    assert anchor[2] > 2.3
+    obs["free_ahead_above_m"] = 1 if stop == "blocked_above" else 25
+    for _ in range(round(4 / m.opt.timestep)):
+        position_step(m, d, pilot.act("brake" if stop == "brake" else "climb", obs, flight_state(d)))
+    assert np.linalg.norm(d.qpos[:3] - anchor) < .1 and np.linalg.norm(d.qvel[:3]) < .1
+    for _ in range(round(12 / m.opt.timestep)):
+        position_step(m, d, pilot.act("hold_course", maneuver_obs, flight_state(d)))
+        if d.qpos[0] < ahead + .8:
+            assert d.qpos[2] > 2.3
+    assert d.qpos[0] > 5 and abs(d.qpos[2] - 1.5) < .1
+
+
+@pytest.mark.parametrize("ahead", [2, .5])
+def test_climb_reset_forgets_crossing(pilot_model, pilot_data, maneuver_obs, ahead):
+    pilot = Pilot(pilot_model)
+    state = flight_state(pilot_data)
+    pilot.act("climb", dict(maneuver_obs, path_ahead_m=ahead), state)
+    pilot.reset()
+    state["pos"][2], state["quat"] = 1.2, axis_quaternion(2, 90)
+    fresh = Pilot(pilot_model)
+    for mv in ("hold_course", "climb", "brake"):
+        obs = dict(maneuver_obs, path_ahead_m=2)
+        np.testing.assert_allclose(pilot.act(mv, obs, state), fresh.act(mv, obs, state), atol=1e-12)
+
+
+@pytest.mark.parametrize("active", [False, True, "backoff"])
+@pytest.mark.parametrize("field,value", [("path_ahead_m", np.nan), ("path_ahead_m", -1),
+                                       ("free_ahead_above_m", np.inf), ("free_ahead_above_m", 26),
+                                       ("free_ahead_above_m", None), ("angvel", [np.nan, 0, 0])])
+def test_invalid_climb_does_not_change_targets(pilot_model, pilot_data, maneuver_obs, active, field, value):
+    pilot, fresh = Pilot(pilot_model), Pilot(pilot_model)
+    state, obs = flight_state(pilot_data), dict(maneuver_obs, path_ahead_m=.5 if active == "backoff" else 2)
+    if active:
+        pilot.act("climb", obs, state)
+        fresh.act("climb", obs, state)
+    bad_state, bad_obs = flight_state(pilot_data), obs.copy()
+    bad_state["pos"][2] = 2.5
+    (bad_state if field == "angvel" else bad_obs)[field] = value
+    with pytest.raises(ValueError):
+        pilot.act("climb", bad_obs, bad_state)
+    for mv in ("climb", "brake", "hold_course"):
+        np.testing.assert_allclose(pilot.act(mv, obs, state), fresh.act(mv, obs, state))
+
+
+@pytest.mark.parametrize("ahead", [.5, .8])
+@pytest.mark.parametrize("crossing", [False, True])
+def test_close_climb_retreat_is_bounded(pilot_model, pilot_data, maneuver_obs, ahead, crossing):
+    m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
+    if crossing:
+        pilot.act("climb", dict(maneuver_obs, path_ahead_m=2), flight_state(d))
+        d.qpos[0], d.qpos[2] = 1, 2.4
+        mujoco.mj_forward(m, d)
+    entry = d.qpos[0]
+    obs = dict(maneuver_obs, path_ahead_m=ahead)
+    for step in range(round(8 / m.opt.timestep)):
+        mv = "climb" if step % 2 == 0 else "hold_course"
+        position_step(m, d, pilot.act(mv, obs, flight_state(d)))
+        assert d.qpos[0] >= entry - .6  # Repeated commands must not accumulate retreat.
+    assert abs(d.qpos[0] - (entry - .5)) < .05
+    assert abs(d.qpos[2] - 2.4) < .05
+    assert pilot._maneuver == "climb" and np.linalg.norm(d.qvel[:3]) < .05
+
+
+@pytest.mark.parametrize("yaw", [0, 90])
+@pytest.mark.parametrize("mv,side", [("gap_left", 1), ("gap_right", -1)])
+@pytest.mark.parametrize("ahead", [.5, 2])
+@pytest.mark.parametrize("delay", [0, 2.5])
+def test_gap_during_climb_and_retreat(pilot_model, pilot_data, maneuver_obs, yaw, mv, side, ahead, delay):
+    m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
+    d.qpos[3:7] = axis_quaternion(2, yaw)
+    angle = np.deg2rad(yaw)
+    forward, left = np.array([np.cos(angle), np.sin(angle)]), np.array([-np.sin(angle), np.cos(angle)])
+    obs = dict(maneuver_obs, path_ahead_m=2)
+    pilot.act("climb", obs, flight_state(d))
+    for _ in range(round(delay / m.opt.timestep)):
+        position_step(m, d, pilot.act("climb", obs, flight_state(d)))
+    entry = d.qpos[:2].copy()
+    obs["path_ahead_m"] = ahead
+    for _ in range(round(4 / m.opt.timestep)):
+        position_step(m, d, pilot.act(mv, obs, flight_state(d)))
+        assert abs((d.qpos[:2] - entry) @ left) < 1.2
+        assert pilot._maneuver == mv and pilot._climb is not None
+    assert .8 < side * ((d.qpos[:2] - entry) @ left) < 1.2
+    assert abs(d.qpos[2] - 2.4) < .05
+    if ahead < .8:
+        assert (d.qpos[:2] - entry) @ forward < -.35
+    for _ in range(round(10 / m.opt.timestep)):
+        position_step(m, d, pilot.act(mv, maneuver_obs, flight_state(d)))
+        assert abs((d.qpos[:2] - entry) @ left) < 1.2
+    # A sideways shift must not prevent retreat release or snap back on climb exit.
+    assert (d.qpos[:2] - entry) @ forward > 3
+    assert abs((d.qpos[:2] - entry) @ left - side) < .1
+    assert pilot._climb is None and abs(d.qpos[2] - 1.5) < .1

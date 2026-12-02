@@ -141,6 +141,6 @@ python -m pytest                                          # 테스트
 ## 감사의 말
 
 - **Skydio X2 모델**: [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/main/skydio_x2) (Skydio 제공, Apache-2.0)
-- **jev-drone**: 코스 구성, 행동 6개, 장면 요약 방식(카메라 설정값 포함), 판단·조종을 나누는 구조, 비행 영상 화면 구성을 [jev-drone](https://github.com/RomanSlack/jev-drone)에서 참고했습니다. 코드는 가져오지 않고 새로 작성했습니다.
+- **jev-drone**: 코스 구성, 행동 6개, 장면 요약 방식(카메라 설정값 포함), 판단·조종을 나누는 구조, 비행 영상 화면 구성을 [jev-drone](https://github.com/RomanSlack/jev-drone)(MIT 라이선스)에서 참고했습니다. 코드는 가져오지 않고 새로 작성했습니다.
 - **Laya**: [convaiinnovations/laya](https://huggingface.co/convaiinnovations/laya)
 - **MuJoCo**: [google-deepmind/mujoco](https://github.com/google-deepmind/mujoco)

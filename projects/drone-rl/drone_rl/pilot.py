@@ -261,7 +261,7 @@ class PositionController:
 
 
 class Pilot:
-    """Track targets and execute course, gap, climb and brake each physics step.
+    """Execute the six maneuvers each physics step; reset between episodes.
 
     Latch initial height. Gap entry shifts the lateral path 1 m;
     repeating the same action keeps that path, rather than accumulating shifts.
@@ -270,7 +270,8 @@ class Pilot:
     Close obstacles trigger a latched 0.5 m retreat; lateral motion stays independent.
     Range bands do not certify vertical clearance; this is not a general planner.
     Course follows visible targets (2 m slant-range stand-off, forward speed <=1.5 m/s).
-    Gap, brake and active climb take priority over tracking.
+    Reacquire moves toward a predicted target while sweeping and returning to cruise.
+    Gap, brake and active climb take priority over tracking/searching.
     Invisible hold_course keeps its heading at 1 m/s; the caller selects search.
     """
 
@@ -278,6 +279,7 @@ class Pilot:
         self.position = PositionController(model)
         self._dt = float(model.opt.timestep)
         self._yaw_step = np.deg2rad(30) * model.opt.timestep
+        self._search_yaw_step = np.deg2rad(90) * model.opt.timestep
         self.reset()
 
     def reset(self):
@@ -286,7 +288,7 @@ class Pilot:
         self._maneuver = self._lane = self._height = self._yaw = None
         self._climb = None  # Entry XYZ, forward clearance point, crossing flag.
         self._backoff = None
-        self._time = 0.0
+        self._search, self._time = None, 0.0
         self._history, self._target_velocity = [], np.zeros(2)
         self._observation, self._measurement = None, None
 
@@ -336,14 +338,43 @@ class Pilot:
                 raise ValueError("Target estimate is too large to represent")
         return history, velocity, measurement
 
+    @staticmethod
+    def _search_velocity(obs, live_yaw, forward_speed):
+        """Keep the near-path reflex through the first visible search observation."""
+        ahead = obs.get("path_ahead_m")
+        sectors = obs.get("sector_range_m", {})
+        if not isinstance(sectors, dict):
+            raise ValueError("Search needs a sector range dict")
+        ranges = np.asarray([ahead] + [sectors.get(k) for k in ("far_left", "left", "right", "far_right")], dtype=float)
+        if ranges.shape != (5,) or not np.isfinite(ranges).all() or np.any((ranges < 0) | (ranges > 25)):
+            raise ValueError("Search needs finite path/side ranges in [0, 25] m")
+        lateral_speed = 0.0
+        if ranges[0] < 2.2:
+            left, right = min(ranges[1:3]), min(ranges[3:5])
+            lateral_speed = (1 if left > right else -1) * 2.6 * min(1, max(left, right) / 3)
+            forward_speed = min(forward_speed, 0.25) if ranges[0] > 1.3 else -0.8
+        forward = np.array([np.cos(live_yaw), np.sin(live_yaw)])
+        return forward_speed * forward + lateral_speed * np.array([-forward[1], forward[0]])
+
+    def _search_command(self, obs, pos, live_yaw, history, velocity, search):
+        """Jev-style moving sweep; cap extrapolation at five seconds."""
+        heading = search[1]
+        if history:
+            t, point = history[-1]
+            offset = point + velocity * min(self._time - t, 5.0) - pos[:2]
+            if np.linalg.norm(offset) >= 0.5:
+                heading = float(np.arctan2(offset[1], offset[0]))
+        heading += 0.45 * np.sin(5.25 * (self._time - search[0]))
+        speed = 2.4 * max(0, np.cos(heading - live_yaw))
+        return self._search_velocity(obs, live_yaw, speed), heading
+
     def act(self, mv, obs, drone_state):
         """Return four motor thrusts using the team's maneuver/state interface."""
-        if mv == "reacquire":
-            raise NotImplementedError(f"Maneuver {mv!r} is not implemented yet")
-        if mv not in ("hold_course", "gap_left", "gap_right", "climb", "brake"):
+        if mv not in ("hold_course", "gap_left", "gap_right", "climb", "brake", "reacquire"):
             raise ValueError(f"Unknown maneuver: {mv!r}")
         if not isinstance(obs, dict):
             raise ValueError("Expected an observation dict")
+        requested_search = mv == "reacquire"
         pos = PositionController._position(drone_state["pos"])
         rotation = np.empty(9)
         mujoco.mju_quat2Mat(rotation, AttitudeController._quaternion(drone_state["quat"]))
@@ -385,26 +416,35 @@ class Pilot:
         try:
             target = self._target(obs)
         except (ValueError, TypeError):
-            if mv == "hold_course":
+            if mv in ("hold_course", "reacquire"):
                 raise
             target = None  # Unusable target data must not prevent avoidance.
         history, target_velocity, measurement = self._remember(obs, target, pos, live_yaw)
-        tracking_speed = None
-        if mv == "hold_course":
+        search, tracking_speed = None, None
+        if mv in ("hold_course", "reacquire"):
             if target is not None:
                 bearing, distance = target
                 # Bearing is yaw-rate feedback, not an angle to add every call.
                 # This bounds rotation even when a 3 Hz observation is reused.
                 yaw += self._yaw_step * np.clip(bearing / 30, -1, 1)
                 yaw = float((yaw + np.pi) % (2 * np.pi) - np.pi)
-                if bearing != 0:
+                if bearing != 0 or self._maneuver == "reacquire":
                     lane = pos[:2].copy()
                 tracking_speed = np.clip((distance - 2) / 3, 0, 1.5) * max(0, np.cos(np.deg2rad(bearing)))
                 mv = "hold_course"
+            elif mv == "reacquire":
+                search = (self._time, live_yaw) if self._search is None else self._search
+                search_velocity, heading = self._search_command(obs, pos, live_yaw, history, target_velocity, search)
+                error = (heading - yaw + np.pi) % (2 * np.pi) - np.pi
+                yaw += np.clip(error, -self._search_yaw_step, self._search_yaw_step)
+                yaw = float((yaw + np.pi) % (2 * np.pi) - np.pi)
         forward = np.array([np.cos(yaw), np.sin(yaw)])
         left = np.array([-forward[1], forward[0]])
         if mv == "brake":
             ctrl = self.position.brake(drone_state)
+        elif mv == "reacquire":
+            ctrl = self.position.velocity.act(search_velocity, height, drone_state, yaw)
+            self.position.reset()
         else:
             if mv != self._maneuver and mv != "climb":
                 offset = {"hold_course": 0, "gap_left": 1, "gap_right": -1}[mv]
@@ -423,6 +463,8 @@ class Pilot:
                 if anchor is not None:
                     forward_speed = np.clip(0.6 * float((anchor[:2] - pos[:2]) @ forward), -0.6, 0.6)
             velocity = forward_speed * forward + lateral_speed * left
+            if requested_search and mv == "hold_course":
+                velocity = self._search_velocity(obs, live_yaw, forward_speed)
             target_height = height + 0.9 if climb is not None else height
             ctrl = self.position.velocity.act(velocity, target_height, drone_state, yaw)
             self.position.reset()  # Leaving brake allows a new anchor next time.
@@ -430,6 +472,7 @@ class Pilot:
         self._maneuver, self._lane, self._height, self._yaw = mv, lane, height, yaw
         self._climb = climb
         self._backoff = backoff
+        self._search = search
         self._history, self._target_velocity = history, target_velocity
         self._observation, self._measurement = obs, measurement
         self._time += self._dt

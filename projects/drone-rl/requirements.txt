@@ -1,0 +1,9 @@
+mujoco==3.17.0
+numpy==2.5.5
+robot_descriptions==3.3.0
+imageio[ffmpeg]==2.38.1  # 비행 영상(mp4)
+pillow==13.0.0  # 비행 영상 옆 정보 화면
+laya==0.4.22
+torch==2.15.0  # laya가 쓰는 버전
+transformers==5.22.1  # laya가 쓰는 버전
+pytest==9.2.0

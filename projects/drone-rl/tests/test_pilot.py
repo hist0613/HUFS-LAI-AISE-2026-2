@@ -895,6 +895,125 @@ def test_close_climb_retreat_is_bounded(pilot_model, pilot_data, maneuver_obs, a
     assert pilot._maneuver == "climb" and np.linalg.norm(d.qvel[:3]) < .05
 
 
+def target_observation(data, point, template, *, hidden=False):
+    """Synthetic target only; real occlusion/FOV cases use observe(sim) below."""
+    rotation = np.empty(9)
+    mujoco.mju_quat2Mat(rotation, data.qpos[3:7])
+    yaw = np.arctan2(rotation[3], rotation[0])
+    offset = point - data.qpos[:3]
+    bearing = (np.rad2deg(np.arctan2(offset[1], offset[0]) - yaw) + 180) % 360 - 180
+    visible = not hidden and abs(bearing) < 55
+    return dict(template, target={"visible": bool(visible), "bearing_deg": float(bearing) if visible else None,
+                "range_m": float(np.linalg.norm(offset)) if visible else None, "unseen_for_s": 0 if visible else 2.0})
+
+@pytest.mark.parametrize("yaw,bearing", [(0, 35), (0, -35), (170, 35)])
+def test_target_tracking_turns_follows_and_stops(pilot_model, pilot_data, maneuver_obs, yaw, bearing):
+    m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
+    d.qpos[3:7] = axis_quaternion(2, yaw)
+    direction = np.array([np.cos(np.deg2rad(yaw + bearing)), np.sin(np.deg2rad(yaw + bearing))])
+    nearest = 25.0
+    for step in range(round(26 / m.opt.timestep)):
+        point = np.r_[(5 + min(d.time, 8)) * direction, .3]  # Rover moves 1 m/s, then stops.
+        if step % 166 == 0:
+            obs = target_observation(d, point, maneuver_obs)
+            assert obs["target"]["visible"]
+        previous_yaw = pilot._yaw
+        position_step(m, d, pilot.act("hold_course", obs, flight_state(d)))
+        if previous_yaw is not None:
+            change = (pilot._yaw - previous_yaw + np.pi) % (2 * np.pi) - np.pi
+            assert abs(change) <= np.deg2rad(30) * m.opt.timestep + 1e-12
+        nearest = min(nearest, np.linalg.norm(point - d.qpos[:3]))
+        assert abs(d.qpos[2] - 1.5) < .1
+    assert nearest > 1.8
+    assert abs(np.linalg.norm(point - d.qpos[:3]) - 2) < .15
+    assert abs(target_observation(d, point, maneuver_obs)["target"]["bearing_deg"]) < 3
+    assert np.linalg.norm(d.qvel[:3]) < .1
+
+@pytest.mark.parametrize("mv", ["brake", "gap_left", "gap_right", "climb"])
+@pytest.mark.parametrize("in_place", [False, True])
+def test_target_memory_during_avoidance(pilot_model, pilot_data, maneuver_obs, mv, in_place):
+    pilot, state = Pilot(pilot_model), flight_state(pilot_data)
+    state["quat"] = axis_quaternion(2, 90)
+    obs = dict(maneuver_obs, path_ahead_m=2)
+    for step in range(1000):
+        t = step * pilot_model.opt.timestep
+        state["pos"] = np.array([.5 * t, 0, 1.5])
+        if step % 50 == 0:  # A moving observer, 10 Hz sensor, 500 Hz controller.
+            delta = np.array([2, 5 + t]) - state["pos"][:2]
+            target = {"visible": True, "bearing_deg": np.rad2deg(np.arctan2(delta[1], delta[0])) - 90,
+                      "range_m": np.linalg.norm(delta), "unseen_for_s": 0.0}
+            if in_place:
+                obs["target"] = target
+            else:
+                obs = dict(obs, target=target)
+        pilot.act(mv, obs, state)
+    np.testing.assert_allclose(pilot._target_velocity, [0, 1], atol=.05)
+    np.testing.assert_allclose(pilot._history[-1][1], [2, 6.9], atol=1e-8)
+    assert len(pilot._history) <= 13  # Reused frames cannot generate fictitious motion.
+    pilot.reset()
+    fresh = Pilot(pilot_model)
+    hidden = dict(obs, target={"visible": False, "bearing_deg": None, "range_m": None, "unseen_for_s": 3.})
+    for command, observation in (("hold_course", hidden), ("hold_course", obs), ("brake", obs)):
+        np.testing.assert_allclose(pilot.act(command, observation, state), fresh.act(command, observation, state))
+
+@pytest.mark.parametrize("mv", ["brake", "gap_left", "gap_right", "climb"])
+def test_tracking_cannot_override_avoidance(pilot_model, pilot_data, maneuver_obs, mv):
+    pilot, reference = Pilot(pilot_model), Pilot(pilot_model)
+    state = flight_state(pilot_data)
+    obs = dict(maneuver_obs, path_ahead_m=2)
+    # Even unusable target data must not prevent a requested avoidance action.
+    bad = dict(obs, target=None)
+    for command in ([mv, "hold_course", "brake", "hold_course"] if mv == "climb" else [mv, mv]):
+        np.testing.assert_allclose(pilot.act(command, bad, state), reference.act(command, obs, state))
+
+@pytest.mark.parametrize("field,value", [("visible", 1), ("bearing_deg", None), ("bearing_deg", np.nan),
+    ("bearing_deg", 181), ("range_m", 0), ("range_m", 26), ("range_m", np.inf),
+    ("unseen_for_s", -1), ("unseen_for_s", np.nan), ("unseen_for_s", None), ("unseen_for_s", [0])])
+def test_invalid_tracking_observation_preserves_state(pilot_model, pilot_data, maneuver_obs, field, value):
+    pilot, reference = Pilot(pilot_model), Pilot(pilot_model)
+    state = flight_state(pilot_data)
+    hidden = target_observation(pilot_data, np.array([5., 0, .3]), maneuver_obs, hidden=True)
+    for controller in (pilot, reference):
+        controller.act("hold_course", hidden, state)
+    bad = dict(maneuver_obs, target=dict(maneuver_obs["target"], **{field: value}))
+    with pytest.raises(ValueError):
+        pilot.act("hold_course", bad, state)
+    for mv, observation in (("hold_course", hidden), ("hold_course", maneuver_obs), ("brake", maneuver_obs)):
+        np.testing.assert_allclose(pilot.act(mv, observation, state), reference.act(mv, observation, state))
+
+def test_tracking_rejects_bad_state_without_latching(pilot_model, pilot_data, maneuver_obs):
+    import copy
+
+    pilot, reference, state = Pilot(pilot_model), Pilot(pilot_model), flight_state(pilot_data)
+    hidden = target_observation(pilot_data, np.array([5., 0, .3]), maneuver_obs, hidden=True)
+    for mv, obs in (("hold_course", hidden), ("hold_course", maneuver_obs)):
+        before = copy.deepcopy(obs)
+        with pytest.raises(ValueError):
+            pilot.act(mv, obs, dict(state, angvel=[np.nan, 0, 0]))
+        np.testing.assert_allclose(pilot.act(mv, obs, state), reference.act(mv, obs, state))
+        assert obs == before
+    for bad in ({}, {"target": None}, dict(hidden, target=dict(hidden["target"], range_m=5))):
+        with pytest.raises(ValueError):
+            pilot.act("hold_course", bad, state)
+
+@pytest.mark.parametrize("distance", [1.5, 2.0])
+def test_near_target_does_not_request_forward_flight(pilot_model, pilot_data, maneuver_obs, distance):
+    m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
+    obs = dict(maneuver_obs, target=dict(maneuver_obs["target"], range_m=distance))
+    for _ in range(round(3 / m.opt.timestep)):
+        position_step(m, d, pilot.act("hold_course", obs, flight_state(d)))
+    assert np.linalg.norm(d.qpos[:2]) < .05 and np.linalg.norm(d.qvel[:3]) < .05
+
+def test_short_target_loss_retains_course(pilot_model, pilot_data, maneuver_obs):
+    m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
+    d.qpos[3:7] = axis_quaternion(2, 90)
+    obs = target_observation(d, np.array([0., 5, .3]), maneuver_obs, hidden=True)
+    obs["target"]["unseen_for_s"] = 0.0
+    for _ in range(round(1.5 / m.opt.timestep)):
+        position_step(m, d, pilot.act("hold_course", obs, flight_state(d)))
+    assert d.qpos[1] > .5 and abs(d.qpos[0]) < .05
+
+
 @pytest.mark.parametrize("yaw", [0, 90])
 @pytest.mark.parametrize("mv,side", [("gap_left", 1), ("gap_right", -1)])
 @pytest.mark.parametrize("ahead", [.5, 2])

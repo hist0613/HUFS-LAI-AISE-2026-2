@@ -1,7 +1,7 @@
 name: Validate PR Title
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
@@ -51,13 +51,18 @@ jobs:
             ].join('\n');
 
             // 커밋을 올릴 때(synchronize)는 검사만 다시 돌리고, 같은 안내 댓글을 또 달지 않는다.
+            // fork 에서 온 PR 은 token 이 읽기 전용이라 댓글을 못 단다. 그때는 검사 결과만 남긴다.
             if (context.payload.action !== 'synchronize') {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: pr.number,
-                body,
-              });
+              try {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  body,
+                });
+              } catch (e) {
+                console.log(`안내 댓글을 달지 못함 (${e.status}). 아래 안내를 참고:\n${body}`);
+              }
             }
 
             core.setFailed(`PR 제목 규칙 불일치: ${title}`);

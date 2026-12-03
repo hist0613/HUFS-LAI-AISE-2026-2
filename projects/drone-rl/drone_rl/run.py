@@ -29,8 +29,10 @@ def run_episode(seed, decide, seconds, video=None):
     answer = {}  # 가장 최근 판단 결과. 영상에 함께 보여 준다
     next_decide_s = 0.0
 
-    with (save_mp4(video) if video else nullcontext()) as writer:
-        frames = record(sim, hud=True) if video else None
+    with (  # 중간에 오류가 나도 영상 파일과 녹화 도구를 알아서 정리한다
+        (save_mp4(video) if video else nullcontext()) as writer,
+        (record(sim, hud=True) if video else nullcontext()) as capture,
+    ):
         while sim.t < seconds and max_x <= finish_x:
             obs = observe(sim)
             if sim.t >= next_decide_s:
@@ -42,13 +44,11 @@ def run_episode(seed, decide, seconds, video=None):
                     mv = answer["maneuver"]
                 next_decide_s += 1 / DECISIONS_PER_S
             if video:
-                frame = frames.capture(decision=answer, applied=mv, observation=obs, source=decide)
+                frame = capture(decision=answer, applied=mv, observation=obs, source=decide)
                 if frame is not None:  # 화면은 1초에 30장만 나오고, 그 사이에는 None이 온다
                     writer.append_data(frame)
             sim.step(pilot.act(mv, obs, sim.drone_state))
             max_x = max(max_x, float(sim.drone_state["pos"][0]))
-        if video:
-            frames.close()
     return {"finished": max_x > finish_x, "collisions": sim.collisions,
             "time_s": round(sim.t, 2), "max_x_m": round(max_x, 2)}
 

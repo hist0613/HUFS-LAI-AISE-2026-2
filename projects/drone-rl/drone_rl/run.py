@@ -8,7 +8,7 @@ from drone_rl.pilot import Pilot
 from drone_rl.recording import record, save_mp4
 from drone_rl.rule import rule
 from drone_rl.sensors import observe
-from drone_rl.sim import Sim
+from drone_rl.sim import OBSTACLE_GEOM_GROUP, Sim
 
 DECISIONS_PER_S = 3  # 판단은 1초에 최대 3번만 부르고, 조종은 시뮬레이션 한 스텝마다 한다
 
@@ -17,12 +17,13 @@ def run_episode(seed, decide, seconds, video=None):
     """decide("none", "rule", "laya")로 드론을 날리고 결과를 돌려준다."""
     if decide not in ("none", "rule", "laya"):
         raise ValueError(f"decide는 none, rule, laya 중 하나여야 한다: {decide!r}")
-    sim = Sim(seed)
+    sim = Sim(seed, randomize_obstacles=True)  # 시드마다 장애물 순서와 위치도 달라진다
     pilot = Pilot(sim.model)
     if decide == "laya":
         import laya  # torch까지 불러와서 느리니 Laya를 쓸 때만 불러온다
         model = laya.load("convaiinnovations/laya", subfolder="multilingual")
-    finish_x = float(sim.model.geom("finish_beam").pos[0])
+    obstacles = sim.model.geom_group == OBSTACLE_GEOM_GROUP
+    finish_x = float(sim.model.geom_pos[obstacles, 0].max())  # 맨 끝 장애물을 지나면 완주다
     max_x = float(sim.drone_state["pos"][0])
     mv = "hold_course"  # 판단 없음이면 끝까지 이 행동으로 난다
     answer = {}  # 가장 최근 판단 결과. 영상에 함께 보여 준다

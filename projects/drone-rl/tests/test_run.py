@@ -1,5 +1,7 @@
 """run.py 시험."""
 
+import pytest
+
 from drone_rl import run
 from drone_rl.sim import Sim
 
@@ -23,15 +25,16 @@ def test_decides_at_most_three_times_per_second(monkeypatch):
     assert 1 <= len(calls) <= 2 * 3
 
 
-def test_finishes_past_the_finish_beam(monkeypatch):
-    class PastFinish(Sim):
-        def __init__(self, seed):
-            super().__init__(seed)
-            self.data.qpos[self._q] = 12.0  # 결승 빔(x = 11.5)을 이미 넘은 곳에 드론을 둔다
+# 시드 4는 빔 2개가 먼저 나오고(4.9 m까지) 기둥 3개가 11.1 m까지 이어지는 코스다
+@pytest.mark.parametrize("x, finished", [(6.0, False), (11.3, True)])
+def test_finishes_past_the_last_obstacle(monkeypatch, x, finished):
+    class Placed(Sim):
+        def __init__(self, seed, **options):
+            super().__init__(seed, **options)
+            self.data.qpos[self._q] = x  # 드론을 x 위치에 두고 시작한다
 
-    monkeypatch.setattr(run, "Sim", PastFinish)
-    result = run.run_episode(seed=0, decide="none", seconds=10)
-    assert result["finished"] is True and result["time_s"] == 0.0
+    monkeypatch.setattr(run, "Sim", Placed)
+    assert run.run_episode(seed=4, decide="none", seconds=0.1)["finished"] is finished
 
 
 def test_saves_video(tmp_path):

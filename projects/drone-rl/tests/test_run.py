@@ -9,7 +9,7 @@ from drone_rl.sim import COURSE_FINISH_X, Sim
 def test_returns_result_after_time_limit():
     result = run.run_episode(seed=0, decide="none", seconds=0.5)
     start_x = Sim(0).drone_state["pos"][0]  # 출발 위치는 시드마다 다르다
-    assert result.pop("max_x_m") > start_x  # 판단 없음이면 앞으로 곧장 난다
+    assert result.pop("clean_x_m") == result.pop("max_x_m") > start_x  # 판단 없음이면 앞으로 곧장 난다
     assert result.pop("off_road_m") < 1  # 출발할 때는 길 가까이에 있다
     assert result == {"success": False, "finished": False, "collisions": 0, "on_road": True, "time_s": 0.5}
 
@@ -45,6 +45,7 @@ def test_succeeds_only_when_finished_on_the_road_without_hits(
     result = run.run_episode(seed=4, decide="none", seconds=0.1)
     assert (result["finished"], result["on_road"], result["success"]) == (finished, on_road, success)
     assert result["off_road_m"] == pytest.approx(y, abs=0.1)  # 차는 아직 y가 0인 출발 지점에 있다
+    assert (result["clean_x_m"] >= COURSE_FINISH_X) is success  # 무사히 완주선까지 가야 성공이다
 
 
 def test_saves_video(tmp_path):

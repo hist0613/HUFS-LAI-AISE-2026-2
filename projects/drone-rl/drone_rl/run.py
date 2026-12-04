@@ -25,7 +25,7 @@ def run_episode(seed, decide, seconds, video=None):
     if decide == "laya":
         import laya  # torch까지 불러와서 느리니 Laya를 쓸 때만 불러온다
         model = laya.load("convaiinnovations/laya", subfolder="multilingual")
-    max_x = float(sim.drone_state["pos"][0])
+    max_x = clean_x = float(sim.drone_state["pos"][0])  # 가장 멀리 간 곳, 부딪히거나 길을 벗어나기 전까지 간 곳
     mv = "hold_course"  # 판단 없음이면 끝까지 이 행동으로 난다
     answer = {}  # 가장 최근 판단 결과. 영상에 함께 보여 준다
     next_decide_s = 0.0
@@ -57,12 +57,14 @@ def run_episode(seed, decide, seconds, video=None):
             x, y = sim.drone_state["pos"][:2]
             max_x = max(max_x, float(x))
             off_road_m = max(off_road_m, float(abs(y - np.interp(x, road_x, road_y))))  # 드론 옆을 지나는 길과의 거리
+            if sim.collisions == 0 and off_road_m <= ROAD_HALF_M:
+                clean_x = max_x
     finished = max_x >= COURSE_FINISH_X
     on_road = off_road_m <= ROAD_HALF_M
     return {"success": finished and on_road and sim.collisions == 0,
             "finished": finished, "collisions": sim.collisions,
             "on_road": on_road, "off_road_m": round(off_road_m, 2),
-            "time_s": round(sim.t, 2), "max_x_m": round(max_x, 2)}
+            "time_s": round(sim.t, 2), "max_x_m": round(max_x, 2), "clean_x_m": round(clean_x, 2)}
 
 
 def main():
@@ -75,7 +77,7 @@ def main():
     result = run_episode(args.seed, args.decide, args.seconds, args.video)
     print(f"성공: {'예' if result['success'] else '아니오'}, 완주: {'예' if result['finished'] else '아니오'}, "
           f"충돌: {result['collisions']}번, 길: {'지킴' if result['on_road'] else '벗어남'} ({result['off_road_m']} m), "
-          f"시간: {result['time_s']}초, 가장 멀리 간 거리: {result['max_x_m']} m")
+          f"시간: {result['time_s']}초, 가장 멀리 간 거리: {result['max_x_m']} m, 무사히 간 거리: {result['clean_x_m']} m")
 
 
 if __name__ == "__main__":

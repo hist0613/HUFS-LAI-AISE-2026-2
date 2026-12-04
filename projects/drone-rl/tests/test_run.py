@@ -3,7 +3,7 @@
 import pytest
 
 from drone_rl import run
-from drone_rl.sim import Sim
+from drone_rl.sim import COURSE_FINISH_X, Sim
 
 
 def test_returns_result_after_time_limit():
@@ -25,9 +25,8 @@ def test_decides_at_most_three_times_per_second(monkeypatch):
     assert 1 <= len(calls) <= 2 * 3
 
 
-# 시드 4는 빔 2개가 먼저 나오고(4.9 m까지) 기둥 3개가 11.1 m까지 이어지는 코스다
-@pytest.mark.parametrize("x, finished", [(6.0, False), (11.3, True)])
-def test_finishes_past_the_last_obstacle(monkeypatch, x, finished):
+@pytest.mark.parametrize("x, finished", [(24.0, False), (COURSE_FINISH_X, True)])
+def test_finishes_at_the_course_finish_line(monkeypatch, x, finished):
     class Placed(Sim):
         def __init__(self, seed, **options):
             super().__init__(seed, **options)

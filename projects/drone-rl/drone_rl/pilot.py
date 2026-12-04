@@ -399,7 +399,7 @@ class Pilot:
                 entry, clear_at, crossing = climb
                 crossing = crossing or pos[2] >= height + 0.82
                 climb = (entry, clear_at, crossing)
-                if above < 3.0:
+                if above < 3.0 and mv not in ("gap_left", "gap_right"):
                     mv = "brake"
                 else:
                     if ahead <= 0.8 and backoff is None:

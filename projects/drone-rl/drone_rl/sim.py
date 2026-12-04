@@ -11,7 +11,7 @@ OBSTACLE_GEOM_GROUP = 1
 TARGET_GEOM_GROUP = 2
 
 ROVER_START_X = 1.25
-ROVER_FINISH_X = 12.0
+ROVER_FINISH_X = 16.0
 ROVER_SPEED = 1.0
 _ROVER_WAYPOINTS = np.array([
     [ROVER_START_X, 0.0],
@@ -126,8 +126,8 @@ class Sim:
                            group=OBSTACLE_GEOM_GROUP,
                            rgba=[1, 0.72, 0.05, 1])
         for name, (x, y) in zip(_PILLAR_NAMES, pillar_positions):
-            world.add_geom(name=name, type=geom.mjGEOM_CYLINDER, pos=[x, y, 1.25],
-                           size=[_PILLAR_RADIUS, 1.25], group=OBSTACLE_GEOM_GROUP, rgba=[0.76, 0.77, 0.80, 1])
+            world.add_geom(name=name, type=geom.mjGEOM_CYLINDER, pos=[x, y, 2.0],
+                           size=[_PILLAR_RADIUS, 2.0], group=OBSTACLE_GEOM_GROUP, rgba=[0.76, 0.77, 0.80, 1])
 
         # 차량은 드론 앞에서 출발해 두 빔 아래와 세 기둥 사이를 지나간다.
         target = world.add_body(name="target", mocap=True, pos=[ROVER_START_X, 0, 0.1])

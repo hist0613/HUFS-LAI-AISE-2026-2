@@ -9,8 +9,9 @@ from drone_rl.sim import COURSE_FINISH_X, Sim
 def test_returns_result_after_time_limit():
     result = run.run_episode(seed=0, decide="none", seconds=0.5)
     start_x = Sim(0).drone_state["pos"][0]  # 출발 위치는 시드마다 다르다
-    assert result.pop("max_x_m") > start_x  # 판단 없음이면 앞으로 곧장 난다
-    assert result == {"finished": False, "collisions": 0, "time_s": 0.5}
+    assert result.pop("clean_x_m") == result.pop("max_x_m") > start_x  # 판단 없음이면 앞으로 곧장 난다
+    assert result.pop("off_road_m") < 1  # 출발할 때는 길 가까이에 있다
+    assert result == {"success": False, "finished": False, "collisions": 0, "on_road": True, "time_s": 0.5}
 
 
 def test_decides_at_most_three_times_per_second(monkeypatch):
@@ -25,15 +26,26 @@ def test_decides_at_most_three_times_per_second(monkeypatch):
     assert 1 <= len(calls) <= 2 * 3
 
 
-@pytest.mark.parametrize("x, finished", [(24.0, False), (COURSE_FINISH_X, True)])
-def test_finishes_at_the_course_finish_line(monkeypatch, x, finished):
+@pytest.mark.parametrize("x, y, hits, finished, on_road, success", [
+    (COURSE_FINISH_X - 1, 0.0, 0, False, True, False),  # 완주선까지 1 m 남았다
+    (COURSE_FINISH_X - 0.05, 3.0, 0, True, True, True),  # 3 m쯤 비켜서 완주선을 넘는 것은 괜찮다
+    (COURSE_FINISH_X - 0.05, 5.0, 0, True, False, False),  # 길에서 멀리 벗어난 채 넘는다
+    (COURSE_FINISH_X - 0.05, 0.0, 1, True, True, False),  # 부딪힌 적이 있다
+])
+def test_succeeds_only_when_finished_on_the_road_without_hits(
+        monkeypatch, x, y, hits, finished, on_road, success):
     class Placed(Sim):
         def __init__(self, seed, **options):
             super().__init__(seed, **options)
-            self.data.qpos[self._q] = x  # 드론을 x 위치에 두고 시작한다
+            self.data.qpos[self._q:self._q + 2] = x, y  # 드론이 이 위치에서
+            self.data.qvel[self._v] = 1.0  # 앞으로 날던 중에 시작한다
+            self.collisions = hits
 
     monkeypatch.setattr(run, "Sim", Placed)
-    assert run.run_episode(seed=4, decide="none", seconds=0.1)["finished"] is finished
+    result = run.run_episode(seed=4, decide="none", seconds=0.1)
+    assert (result["finished"], result["on_road"], result["success"]) == (finished, on_road, success)
+    assert result["off_road_m"] == pytest.approx(y, abs=0.1)  # 차는 아직 y가 0인 출발 지점에 있다
+    assert (result["clean_x_m"] >= COURSE_FINISH_X) is success  # 무사히 완주선까지 가야 성공이다
 
 
 def test_saves_video(tmp_path):
@@ -45,4 +57,4 @@ def test_saves_video(tmp_path):
 def test_command_prints_result(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["run.py", "--seed", "1", "--decide", "none", "--seconds", "0.2"])
     run.main()
-    assert capsys.readouterr().out.startswith("완주: 아니오, 충돌: 0번, 시간: 0.2초")
+    assert capsys.readouterr().out.startswith("성공: 아니오, 완주: 아니오, 충돌: 0번, 길: 지킴 (")

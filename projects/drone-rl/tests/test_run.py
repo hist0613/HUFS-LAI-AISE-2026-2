@@ -3,7 +3,7 @@
 import pytest
 
 from drone_rl import run
-from drone_rl.sim import Sim
+from drone_rl.sim import COURSE_FINISH_X, Sim
 
 
 def test_returns_result_after_time_limit():
@@ -26,12 +26,11 @@ def test_decides_at_most_three_times_per_second(monkeypatch):
     assert 1 <= len(calls) <= 2 * 3
 
 
-# 시드 4는 빔 2개가 먼저 나오고(4.9 m까지) 기둥 3개가 11.1 m까지 이어지는 코스다
 @pytest.mark.parametrize("x, y, hits, finished, on_road, success", [
-    (6.0, 0.0, 0, False, True, False),  # 앞에 장애물이 남았다
-    (11.1, 3.0, 0, True, True, True),  # 3 m쯤 비켜서 맨 끝 기둥을 지나는 것은 괜찮다
-    (11.1, 5.0, 0, True, False, False),  # 길에서 멀리 벗어난 채 지난다
-    (11.1, 0.0, 1, True, True, False),  # 부딪힌 적이 있다
+    (COURSE_FINISH_X - 1, 0.0, 0, False, True, False),  # 완주선까지 1 m 남았다
+    (COURSE_FINISH_X - 0.05, 3.0, 0, True, True, True),  # 3 m쯤 비켜서 완주선을 넘는 것은 괜찮다
+    (COURSE_FINISH_X - 0.05, 5.0, 0, True, False, False),  # 길에서 멀리 벗어난 채 넘는다
+    (COURSE_FINISH_X - 0.05, 0.0, 1, True, True, False),  # 부딪힌 적이 있다
 ])
 def test_succeeds_only_when_finished_on_the_road_without_hits(
         monkeypatch, x, y, hits, finished, on_road, success):

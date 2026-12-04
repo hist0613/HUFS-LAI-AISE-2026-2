@@ -10,7 +10,7 @@ from drone_rl.pilot import Pilot
 from drone_rl.recording import record, save_mp4
 from drone_rl.rule import rule
 from drone_rl.sensors import observe
-from drone_rl.sim import OBSTACLE_GEOM_GROUP, Sim
+from drone_rl.sim import COURSE_FINISH_X, Sim
 
 DECISIONS_PER_S = 3  # 판단은 1초에 최대 3번만 부르고, 조종은 시뮬레이션 한 스텝마다 한다
 ROAD_HALF_M = 4.0  # 차가 지나간 길에서 옆으로 이보다 멀어지면 길을 벗어난 것이다. 피하느라 비킨 비행은 3.1 m까지였다
@@ -25,8 +25,6 @@ def run_episode(seed, decide, seconds, video=None):
     if decide == "laya":
         import laya  # torch까지 불러와서 느리니 Laya를 쓸 때만 불러온다
         model = laya.load("convaiinnovations/laya", subfolder="multilingual")
-    obstacles = sim.model.geom_group == OBSTACLE_GEOM_GROUP
-    finish_x = float(sim.model.geom_pos[obstacles, 0].max())  # 맨 끝 장애물을 지나면 완주다
     max_x = float(sim.drone_state["pos"][0])
     mv = "hold_course"  # 판단 없음이면 끝까지 이 행동으로 난다
     answer = {}  # 가장 최근 판단 결과. 영상에 함께 보여 준다
@@ -38,7 +36,7 @@ def run_episode(seed, decide, seconds, video=None):
         (save_mp4(video) if video else nullcontext()) as writer,
         (record(sim, hud=True) if video else nullcontext()) as capture,
     ):
-        while sim.t < seconds and max_x <= finish_x:
+        while sim.t < seconds and max_x < COURSE_FINISH_X:
             obs = observe(sim)
             if sim.t >= next_decide_s:
                 if decide == "rule":
@@ -59,7 +57,7 @@ def run_episode(seed, decide, seconds, video=None):
             x, y = sim.drone_state["pos"][:2]
             max_x = max(max_x, float(x))
             off_road_m = max(off_road_m, float(abs(y - np.interp(x, road_x, road_y))))  # 드론 옆을 지나는 길과의 거리
-    finished = max_x > finish_x
+    finished = max_x >= COURSE_FINISH_X
     on_road = off_road_m <= ROAD_HALF_M
     return {"success": finished and on_road and sim.collisions == 0,
             "finished": finished, "collisions": sim.collisions,
@@ -71,7 +69,7 @@ def main():
     parser = argparse.ArgumentParser(description="드론을 코스 출발부터 끝까지 날린다.")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--decide", choices=["none", "rule", "laya"], default="rule")
-    parser.add_argument("--seconds", type=float, default=30.0, help="최대 비행 시간(초)")
+    parser.add_argument("--seconds", type=float, default=60.0, help="최대 비행 시간(초)")
     parser.add_argument("--video", help="비행 영상(mp4)을 저장할 경로")
     args = parser.parse_args()
     result = run_episode(args.seed, args.decide, args.seconds, args.video)

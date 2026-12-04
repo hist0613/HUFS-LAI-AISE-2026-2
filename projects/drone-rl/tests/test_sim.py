@@ -5,7 +5,7 @@ import mujoco
 import numpy as np
 import pytest
 
-from drone_rl.sim import ROVER_FINISH_X, ROVER_SPEED, ROVER_START_X, Sim, _rover_pose
+from drone_rl.sim import OBSTACLE_GEOM_GROUP, ROVER_FINISH_X, ROVER_SPEED, ROVER_START_X, Sim, _rover_pose
 
 
 @pytest.fixture
@@ -114,8 +114,8 @@ def test_rover_weaves_past_obstacles_without_overlap(seed, randomize_obstacles, 
     model, data = sim.model, sim.data
     rover = data.body("target")
     rover_geoms = np.flatnonzero(model.geom_bodyid == rover.id)
-    obstacles = [model.geom(name).id for name in
-                 ("beam", "left_pillar", "right_pillar", "rear_pillar", "finish_beam")]
+    obstacles = np.flatnonzero(model.geom_group == OBSTACLE_GEOM_GROUP)
+    obstacle_x = data.geom_xpos[obstacles, 0].copy()
     pillar_passes = {7.0: -0.40, 9.0: 0.40, 10.5: -0.35}
     np.testing.assert_allclose(model.geom("rover_chassis").size, [0.21, 0.12, 0.05])
 
@@ -123,7 +123,7 @@ def test_rover_weaves_past_obstacles_without_overlap(seed, randomize_obstacles, 
     stopped_pose = None
     for _ in range(round((arrival_s + 1) / model.opt.timestep)):
         # 차량은 충돌 반응을 끄므로, 차체·바퀴와 장애물 사이의 거리를 직접 검사한다.
-        for obstacle in obstacles:
+        for obstacle in obstacles[np.abs(obstacle_x - rover.xpos[0]) < 4.0]:
             for part in rover_geoms:
                 distance = mujoco.mj_geomDistance(model, data, part, obstacle, 2.0, None)
                 minimum_gap = min(minimum_gap, distance)
@@ -142,7 +142,7 @@ def test_rover_weaves_past_obstacles_without_overlap(seed, randomize_obstacles, 
 
     record_property("minimum_rover_gap_m", minimum_gap)
     assert not pillar_passes
-    np.testing.assert_allclose(rover.xpos, [16, 0, 0.1])
+    np.testing.assert_allclose(rover.xpos, [ROVER_FINISH_X, 0, 0.1])
 
 
 def test_motor_commands_drive_physics(sim):
@@ -212,12 +212,13 @@ def test_landing_on_other_course_surfaces(sim, surface):
 
 def test_legacy_seed_layouts_are_preserved():
     # 변경 전 HEAD의 seed 0~99: 출발 위치와 장애물 XY를 1e-8 m로 반올림한 기준값.
-    # 종점과 기둥 Z만 바뀌므로 기존 seed의 코스와 출발 위치는 같아야 한다.
+    # 후반을 추가해도 기존 코스와 출발 위치는 같아야 한다.
     values = []
     for seed in range(100):
         for randomized in (False, True):
             sim = Sim(seed, randomize_obstacles=randomized)
-            xy = sim.model.geom_pos[sim.model.geom_group == 1, :2].ravel()
+            front = ("beam", "finish_beam", "left_pillar", "right_pillar", "rear_pillar")
+            xy = np.concatenate([sim.model.geom(name).pos[:2] for name in front])
             values.append(np.round(np.r_[sim.drone_state["pos"], xy], 8).tolist())
     digest = hashlib.sha256(json.dumps(values).encode()).hexdigest()
     assert digest == "ed26a11793bf1bc118e8e44f942f1e5f74c0d94cc1e8708ca243221b35136598"
@@ -228,3 +229,17 @@ def test_legacy_rover_path_through_11_5m_is_preserved():
     poses = np.round([_rover_pose(t) for t in np.linspace(0, 10.25, 10251)], 8).tolist()
     digest = hashlib.sha256(json.dumps(poses).encode()).hexdigest()
     assert digest == "499b3256e3e5d8437ab3bff9dd82e5453ef240ab9608ebfcabd4b3bd2b546113"
+
+
+@pytest.mark.parametrize("name", ["sweeper_beam", "gate_left_wall"])
+def test_mocap_obstacle_contacts_are_counted(name):
+    sim = Sim(seed=0, randomize_obstacles=True)
+    obstacle = sim.data.geom(name)
+    x, y, z = obstacle.xpos
+    if name == "gate_left_wall":
+        y = y - sim.model.geom(name).size[1] + 0.04
+    sim.data.qpos[sim._q:sim._q + 3] = [x, y, z]
+    mujoco.mj_forward(sim.model, sim.data)
+    sim.step((0, 0, 0, 0))
+    assert obstacle.id in sim._touching
+    assert sim.collisions >= 1

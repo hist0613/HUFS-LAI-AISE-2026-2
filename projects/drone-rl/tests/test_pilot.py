@@ -1117,11 +1117,12 @@ def test_short_target_loss_retains_course_until_search_requested(pilot_model, pi
     assert abs(d.qpos[2] - anchor[2]) < .1
 
 
+@pytest.mark.parametrize("above", [1, 25])
 @pytest.mark.parametrize("yaw", [0, 90])
 @pytest.mark.parametrize("mv,side", [("gap_left", 1), ("gap_right", -1)])
 @pytest.mark.parametrize("ahead", [.5, 2])
 @pytest.mark.parametrize("delay", [0, 2.5])
-def test_gap_during_climb_and_retreat(pilot_model, pilot_data, maneuver_obs, yaw, mv, side, ahead, delay):
+def test_gap_during_climb_and_retreat(pilot_model, pilot_data, maneuver_obs, yaw, mv, side, ahead, delay, above):
     m, d, pilot = pilot_model, pilot_data, Pilot(pilot_model)
     d.qpos[3:7] = axis_quaternion(2, yaw)
     angle = np.deg2rad(yaw)
@@ -1132,6 +1133,7 @@ def test_gap_during_climb_and_retreat(pilot_model, pilot_data, maneuver_obs, yaw
         position_step(m, d, pilot.act("climb", obs, flight_state(d)))
     entry = d.qpos[:2].copy()
     obs["path_ahead_m"] = ahead
+    obs["free_ahead_above_m"] = above
     for _ in range(round(4 / m.opt.timestep)):
         position_step(m, d, pilot.act(mv, obs, flight_state(d)))
         assert abs((d.qpos[:2] - entry) @ left) < 1.2

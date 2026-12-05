@@ -25,11 +25,12 @@ npm test
 | 시간 | 턴 단위. 시작 시 8턴 기록을 만들어 둔다 | `HISTORY_TURNS` |
 | 턴 변동 | 평균 0, 표준편차 1.2%, 최대 ±8% | `VOLATILITY`, `MAX_DRIFT` |
 | 가격 | 모든 가격을 한국거래소 호가 단위로 맞춘다 | `ticks.mjs` |
+| 가격 제한폭 | 이전 턴 종가 ±30%. 캔들·뉴스 가격을 상·하한가 안으로 맞추고, 범위 밖 지정가는 거절 | `PRICE_LIMIT_RATIO`, `priceLimits` |
 | 뉴스 | 엔진으로 계산한 뒤 호가 단위로 맞춰 현재 턴 종가에 바로 반영 | `applyNews` |
 | 시장가 | 현재가로 즉시 체결 | `placeOrder` |
 | 지정가 | 현재가로 바로 살·팔 수 있으면 현재가로 즉시 체결. 아니면 대기하고 가격이 닿으면 주문 가격으로 체결 | `placeOrder`, `#matchOrders` |
 | 대기 주문 | 매수는 현금, 매도는 수량을 묶어 둔다 | `availableCash`, `availableQuantity` |
-| 거래량·호가 잔량 | 종목별 기준 거래량으로 무작위 생성 (실제 주문장 아님) | `BASE_VOLUME`, `#makeBook` |
+| 거래량·호가 | 종목별 기준 거래량으로 잔량을 무작위 생성 (실제 주문장 아님). 매수 1호가 = 현재가, 상·하한가 근처에서는 5단계가 범위 안에 들어가게 당긴다 | `listings.mjs`, `#makeBook` |
 | 배당 | 종목별 배당률·주기 (화면 데모와 같음). 예: 삼송전자 0.4%, 5턴마다 | `listings.mjs`, `#payDividends` |
 | 수수료·세금 | 매매 수수료 0.015%, 매도세 0.18% (게임용) | `trading-costs.mjs` |
 
@@ -67,6 +68,7 @@ npm test
     holding, availableQuantity, averagePrice,
     candles: [{ turn, open, high, low, close, volume }],  // 오래된 턴부터, 최대 200개
     book: { asks: [5개], bids: [5개] },                    // 현재가에서 가까운 호가부터의 잔량
+    quotes: { asks: [[가격, 잔량] 5개], bids: [[가격, 잔량] 5개] }, // 같은 잔량에 가격을 붙인 것
   }],
   orders: [{ id, turn, stockId, side, type, price, quantity, status }], // 대기 주문
   trades: [{ id, orderId, turn, stockId, side, price, quantity, amount, realizedProfit }], // 최신이 앞, 최대 50개
@@ -124,7 +126,7 @@ API의 `game` 응답에 내역·누적액·다음 지급 턴이 포함된다.
 - 매수 현금 차감: 원금 + 수수료. 매도 현금 증가: 원금 - 수수료 - 매도세.
 - 대기 매수의 `reservedAmount`는 지정가 원금과 수수료 합계다. 접수 시 현금은
   차감하지 않고 주문 가능 금액만 줄이며, 취소 시 해제하고 체결 시 한 번만 차감한다.
-- `game.config`에 `commissionRate`, `sellTaxRate`, `game.totalFees`에 누적 수수료와
+- `game.config`에 `commissionRate`, `sellTaxRate`(가격 제한폭 추가 뒤 `priceLimitRatio`도), `game.totalFees`에 누적 수수료와
   매도세 합계를 제공한다. 최근 50건 밖의 비용도 누적하고 새 게임에서 0으로 초기화한다.
 - 체결의 기존 `amount`는 원금이다. `fee`, `tax`, `netAmount`를 추가한다.
   `netAmount`는 매수 지출액 또는 매도 수령액이다.

@@ -163,7 +163,7 @@ export class Market {
   // ── 주문 ──
 
   // 입력: { stockId, side: "buy"|"sell", type: "market"|"limit", price, quantity }
-  // 시장가, 또는 현재가로 바로 살 수 있는 지정가는 즉시 현재가로 체결한다.
+  // 시장가, 또는 최우선 호가에 닿는 지정가는 즉시 최우선 호가로 체결한다.
   // 나머지 지정가는 대기 주문이 되고, 이후 가격이 닿으면 주문 가격으로 체결한다.
   placeOrder(input) {
     if (!isPlainObject(input)) throw new GameError("주문은 객체여야 합니다.");
@@ -179,9 +179,10 @@ export class Market {
     }
 
     const { side, type, quantity } = input;
-    const current = this.price(stock);
-    const immediate = type === "market" || (side === "buy" ? input.price >= current : input.price <= current);
-    const fillPrice = immediate ? current : input.price;
+    // 최우선 호가: 매수는 매도 1호가, 매도는 매수 1호가에 체결한다 (화면 데모와 같음).
+    const best = side === "buy" ? stock.book.asks[0][0] : stock.book.bids[0][0];
+    const immediate = type === "market" || (side === "buy" ? input.price >= best : input.price <= best);
+    const fillPrice = immediate ? best : input.price;
 
     const costs = calculateTradingCost(side, fillPrice, quantity);
     if (side === "buy" && costs.netAmount > this.availableCash()) {
@@ -203,7 +204,7 @@ export class Market {
       reservedAmount: !immediate && side === "buy" ? costs.netAmount : 0,
     };
     if (immediate) {
-      const trade = this.#execute(stock, order, current);
+      const trade = this.#execute(stock, order, best);
       return { order: { ...order, status: "filled" }, trade };
     }
     this.orders.push(order);

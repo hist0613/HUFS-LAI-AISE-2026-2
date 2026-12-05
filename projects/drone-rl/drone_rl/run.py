@@ -13,6 +13,7 @@ from drone_rl.sensors import observe
 from drone_rl.sim import COURSE_FINISH_X, Sim
 
 DECISIONS_PER_S = 3  # 판단은 1초에 최대 3번만 부르고, 조종은 시뮬레이션 한 스텝마다 한다
+SENSORS_PER_S = 30  # 센서는 카메라처럼 1초에 30번 읽는다. 스텝마다(1초에 500번) 읽으면 비행이 3배 느리다
 ROAD_HALF_M = 4.0  # 차가 지나간 길에서 옆으로 이보다 멀어지면 길을 벗어난 것이다. 피하느라 비킨 비행은 3.1 m까지였다
 
 
@@ -28,7 +29,7 @@ def run_episode(seed, decide, seconds, video=None):
     max_x = clean_x = float(sim.drone_state["pos"][0])  # 가장 멀리 간 곳, 부딪히거나 길을 벗어나기 전까지 간 곳
     mv = "hold_course"  # 판단 없음이면 끝까지 이 행동으로 난다
     answer = {}  # 가장 최근 판단 결과. 영상에 함께 보여 준다
-    next_decide_s = 0.0
+    next_sense_s = next_decide_s = 0.0
     road_x, road_y = [], []  # 판단할 때마다 적은 차의 위치. 이 점들을 이은 것이 길이다
     off_road_m = 0.0  # 길에서 옆으로 가장 멀리 벗어난 거리
 
@@ -37,7 +38,9 @@ def run_episode(seed, decide, seconds, video=None):
         (record(sim, hud=True) if video else nullcontext()) as capture,
     ):
         while sim.t < seconds and max_x < COURSE_FINISH_X:
-            obs = observe(sim)
+            if sim.t >= next_sense_s:
+                obs = observe(sim)
+                next_sense_s += 1 / SENSORS_PER_S
             if sim.t >= next_decide_s:
                 if decide == "rule":
                     mv, risk, lost = rule(obs)

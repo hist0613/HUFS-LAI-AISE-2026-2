@@ -13,11 +13,11 @@ test("시작 후 10턴에 배당을 지급하고 자산에는 현금으로 한 �
   buy(market);
   assert.equal(market.snapshot().nextDividendTurn, 18);
   advance(market, 9);
-  assert.equal(market.cash, 900_000);
+  assert.equal(market.cash, 899_985);
   market.advanceTurn();
   const game = market.snapshot();
-  assert.equal(game.cash, 901_000);
-  assert.equal(game.availableCash, 901_000);
+  assert.equal(game.cash, 900_985);
+  assert.equal(game.availableCash, 900_985);
   assert.equal(game.totalDividends, 1_000);
   assert.equal(game.nextDividendTurn, 28);
   assert.deepEqual(game.dividends, [
@@ -27,9 +27,9 @@ test("시작 후 10턴에 배당을 지급하고 자산에는 현금으로 한 �
   assert.equal(game.profit, game.equity - game.initialCash);
   market.applyNews({ headline: "후속 뉴스", stockId: "samsong", changePercent: 0 });
   market.snapshot();
-  assert.equal(market.cash, 901_000);
+  assert.equal(market.cash, 900_985);
   advance(market, 10);
-  assert.equal(market.cash, 902_000);
+  assert.equal(market.cash, 901_985);
   assert.deepEqual(market.snapshot().dividends.map((item) => item.turn), [28, 18]);
 });
 
@@ -56,7 +56,7 @@ test("미체결 매수에는 지급하지 않고 매도 대기 주식에는 지�
   market.placeOrder({ stockId: "samsong", side: "buy", type: "limit", price: 1, quantity: 3 });
   advance(market, 10);
   assert.equal(market.snapshot().totalDividends, 1_000);
-  assert.equal(market.snapshot().availableCash, 900_997);
+  assert.equal(market.snapshot().availableCash, 900_982);
 });
 
 test("지급 턴의 지정가 체결은 배당 기준 수량을 바꾸지 않는다", () => {

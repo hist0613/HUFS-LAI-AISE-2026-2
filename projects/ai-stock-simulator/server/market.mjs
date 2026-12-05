@@ -1,4 +1,5 @@
 import { createGame, applyEvent } from "../market/engine.mjs";
+import { TRADING_COSTS, calculateTradingCost } from "./trading-costs.mjs";
 import { createRandom } from "./random.mjs";
 import { roundToTick, isOnTick } from "./ticks.mjs";
 
@@ -45,6 +46,7 @@ export class Market {
     this.turn = HISTORY_TURNS;
     this.initialCash = base.cash;
     this.cash = base.cash;
+    this.totalFees = 0;
     this.stocks = base.stocks.map((stock) => this.#createStock(stock));
     this.orders = []; // 체결을 기다리는 지정가 주문
     this.trades = []; // 체결 내역 (최신이 앞)
@@ -65,7 +67,7 @@ export class Market {
   availableCash() {
     return this.cash - this.orders
       .filter((order) => order.side === "buy")
-      .reduce((sum, order) => sum + order.price * order.quantity, 0);
+      .reduce((sum, order) => sum + order.reservedAmount, 0);
   }
 
   // 대기 중인 매도 주문에 묶인 수량을 뺀 매도 가능 수량
@@ -92,6 +94,8 @@ export class Market {
       seed: this.seed,
       turn: this.turn,
       initialCash: this.initialCash,
+      config: TRADING_COSTS,
+      totalFees: this.totalFees,
       cash: this.cash,
       availableCash: this.availableCash(),
       equity,
@@ -170,7 +174,8 @@ export class Market {
     const immediate = type === "market" || (side === "buy" ? input.price >= current : input.price <= current);
     const fillPrice = immediate ? current : input.price;
 
-    if (side === "buy" && fillPrice * quantity > this.availableCash()) {
+    const costs = calculateTradingCost(side, fillPrice, quantity);
+    if (side === "buy" && costs.netAmount > this.availableCash()) {
       throw new GameError("주문 가능 현금이 부족합니다.");
     }
     if (side === "sell" && quantity > this.availableQuantity(stock)) {
@@ -186,6 +191,7 @@ export class Market {
       price: type === "limit" ? input.price : null,
       quantity,
       status: "pending",
+      reservedAmount: !immediate && side === "buy" ? costs.netAmount : 0,
     };
     if (immediate) {
       const trade = this.#execute(stock, order, current);
@@ -227,19 +233,20 @@ export class Market {
   }
 
   #execute(stock, order, price) {
-    const amount = price * order.quantity;
+    const { amount, fee, tax, netAmount } = calculateTradingCost(order.side, price, order.quantity);
     let realizedProfit = 0;
     if (order.side === "buy") {
       const cost = stock.averagePrice * stock.holding + amount;
       stock.holding += order.quantity;
       stock.averagePrice = Math.round(cost / stock.holding);
-      this.cash -= amount;
+      this.cash -= netAmount;
     } else {
       realizedProfit = (price - stock.averagePrice) * order.quantity;
       stock.holding -= order.quantity;
       if (stock.holding === 0) stock.averagePrice = 0;
-      this.cash += amount;
+      this.cash += netAmount;
     }
+    this.totalFees += fee + tax;
     const trade = {
       id: this.nextId.trade++,
       orderId: order.id,
@@ -249,6 +256,9 @@ export class Market {
       price,
       quantity: order.quantity,
       amount,
+      fee,
+      tax,
+      netAmount,
       realizedProfit,
     };
     this.trades.unshift(trade);

@@ -92,14 +92,14 @@ test("시장가 매수·매도는 현재가로 바로 체결하고 평균 단가
   let game = market.snapshot();
   assert.equal(stockOf(game).holding, 4);
   assert.equal(stockOf(game).averagePrice, 52_500);
-  assert.equal(game.cash, 1_000_000 - 100_000 - 110_000);
+  assert.equal(game.cash, 1_000_000 - 100_015 - 110_017);
 
   const sold = market.placeOrder({ stockId: "samsong", side: "sell", type: "market", quantity: 4 });
   assert.equal(sold.trade.realizedProfit, (55_000 - 52_500) * 4);
   game = market.snapshot();
   assert.equal(stockOf(game).holding, 0);
   assert.equal(stockOf(game).averagePrice, 0);
-  assert.equal(game.cash, 1_010_000);
+  assert.equal(game.cash, 1_009_539);
   assert.equal(game.trades.length, 3);
 });
 
@@ -117,7 +117,7 @@ test("지정가 대기 주문은 돈을 묶어 두고, 가격이 닿으면 주�
   let game = market.snapshot();
   assert.equal(game.orders.length, 1);
   assert.equal(game.cash, 1_000_000);
-  assert.equal(game.availableCash, 530_000);
+  assert.equal(game.availableCash, 529_929);
   assert.throws(
     () => market.placeOrder({ stockId: "samsong", side: "buy", type: "market", quantity: 11 }),
     { name: "GameError", message: "주문 가능 현금이 부족합니다." },
@@ -128,8 +128,8 @@ test("지정가 대기 주문은 돈을 묶어 두고, 가격이 닿으면 주�
   assert.equal(game.orders.length, 0);
   assert.equal(stockOf(game).holding, 10);
   assert.equal(stockOf(game).averagePrice, 47_000);
-  assert.equal(game.cash, 530_000);
-  assert.equal(game.availableCash, 530_000);
+  assert.equal(game.cash, 529_929);
+  assert.equal(game.availableCash, 529_929);
 });
 
 test("지정가 매도 대기는 수량을 묶고, 취소하면 풀린다", () => {

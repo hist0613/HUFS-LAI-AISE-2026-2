@@ -26,6 +26,20 @@ def test_decides_at_most_three_times_per_second(monkeypatch):
     assert 1 <= len(calls) <= 2 * 3
 
 
+def test_reads_sensors_thirty_times_per_second(monkeypatch):
+    read_at = []
+    observe = run.observe
+
+    def counting_observe(sim):
+        read_at.append(sim.t)
+        return observe(sim)
+
+    monkeypatch.setattr(run, "observe", counting_observe)
+    run.run_episode(seed=0, decide="none", seconds=1)
+    assert read_at[0] == 0  # 출발하기 전에 먼저 본다
+    assert len(read_at) == 30
+
+
 @pytest.mark.parametrize("x, y, hits, finished, on_road, success", [
     (COURSE_FINISH_X - 1, 0.0, 0, False, True, False),  # 완주선까지 1 m 남았다
     (COURSE_FINISH_X - 0.05, 3.0, 0, True, True, True),  # 3 m쯤 비켜서 완주선을 넘는 것은 괜찮다

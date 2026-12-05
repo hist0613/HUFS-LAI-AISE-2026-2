@@ -13,8 +13,8 @@ const BOOK_DEPTH = 5; // 호가 단계 수
 const BASE_VOLUME = { samsong: 1_500_000, hanbit: 500_000 };
 const DEFAULT_BASE_VOLUME = 300_000;
 // 팀 리뷰용 배당 규칙. 시작 이후 10턴마다 삼송전자 주당 500원.
-const DIVIDEND_INTERVAL = 10;
-const DIVIDEND_PER_SHARE = { samsong: 500 };
+export const DIVIDEND_INTERVAL = 10;
+export const DIVIDEND_PER_SHARE = Object.freeze({ samsong: 500 });
 
 // 게임 규칙 위반(현금 부족 등). status는 HTTP 응답 코드로 쓴다.
 export class GameError extends Error {
@@ -47,6 +47,7 @@ export class Market {
     this.initialCash = base.cash;
     this.cash = base.cash;
     this.totalFees = 0;
+    this.realizedPnl = 0; // 매도로 확정된 손익 누적 (비용 차감 전)
     this.stocks = base.stocks.map((stock) => this.#createStock(stock));
     this.orders = []; // 체결을 기다리는 지정가 주문
     this.trades = []; // 체결 내역 (최신이 앞)
@@ -96,6 +97,7 @@ export class Market {
       initialCash: this.initialCash,
       config: TRADING_COSTS,
       totalFees: this.totalFees,
+      realizedPnl: this.realizedPnl,
       cash: this.cash,
       availableCash: this.availableCash(),
       equity,
@@ -242,6 +244,7 @@ export class Market {
       this.cash -= netAmount;
     } else {
       realizedProfit = (price - stock.averagePrice) * order.quantity;
+      this.realizedPnl += realizedProfit;
       stock.holding -= order.quantity;
       if (stock.holding === 0) stock.averagePrice = 0;
       this.cash += netAmount;

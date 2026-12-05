@@ -98,8 +98,7 @@ npm test
 - `ui/http-adapter.mjs`가 이 API를 동기 요청으로 불러 계약 메서드를 제공한다. `index.html`에서
   `main.mjs`보다 먼저 `<script type="module" src="./http-adapter.mjs"></script>`로 불러오면,
   서버가 응답할 때만 등록되고 정적 서버로 열면 기존 데모 어댑터가 쓰인다.
-- 서버에 아직 없는 규칙: 라운드 종료(`maxTurns: null`, 항상 `OPEN`), 가격 제한폭(`priceLimitRatio` 없음),
-  최우선 호가 체결(서버는 현재가 체결). 호가 가격은 매수 1호가 = 현재가로 붙인다.
+- 게임 규칙(종목 10개, 배당, 가격 제한폭, 최우선 호가 체결, 30턴 장마감)은 화면 데모와 같다. 위 게임 규칙 표를 본다.
 
 ## 배당 규칙
 

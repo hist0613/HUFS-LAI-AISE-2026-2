@@ -14,5 +14,6 @@ createApp({ market }).listen(port, () => {
 });
 
 if (turnInterval > 0) {
-  setInterval(() => market.advanceTurn(), turnInterval);
+  // 장마감(30턴) 뒤에는 다시 시작할 때까지 넘기지 않는다.
+  setInterval(() => market.remainingTurns() > 0 && market.advanceTurn(), turnInterval);
 }

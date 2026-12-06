@@ -1,0 +1,247 @@
+"""Role D TDD: cli.run_cli 전체 흐름, 동의/경고 경계, 예외·복구 연결 테스트."""
+
+import io
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import cli
+from models import JournalEntry, Plan, ScannedFile
+
+
+def make_files(*, selected: bool = True) -> list[ScannedFile]:
+    return [
+        {
+            "file_id": "f_0001",
+            "rel_path": "보고서.pdf",
+            "name": "보고서.pdf",
+            "ext": ".pdf",
+            "size_bytes": 120,
+            "mtime": "2026-11-14T10:30:00Z",
+            "selected": selected,
+        }
+    ]
+
+
+def make_plan(*, action: str = "symlink", approved: bool = True) -> Plan:
+    return {
+        "source_root": str(Path("src").resolve()),
+        "output_root": str(Path("out").resolve()),
+        "files": make_files(selected=True),
+        "items": [
+            {
+                "plan_id": "p_0001",
+                "file_id": "f_0001",
+                "action": action,  # type: ignore[typeddict-item]
+                "target_rel_path": "문서/보고서.pdf",
+                "reason": "규칙 일치",
+                "approved": approved,
+            }
+        ],
+    }
+
+
+def make_entry(status: str = "COMMITTED") -> JournalEntry:
+    return {
+        "job_id": "job_1",
+        "seq_no": 1,
+        "plan_id": "p_0001",
+        "file_id": "f_0001",
+        "src_abs_path": "/tmp/src/보고서.pdf",
+        "dst_abs_path": "/tmp/out/문서/보고서.pdf",
+        "action": "symlink",
+        "status": status,  # type: ignore[typeddict-item]
+        "timestamp": "2026-11-14T10:30:00Z",
+        "created_dirs": [],
+        "message": "충돌 발생" if status == "CONFLICT" else "",
+    }
+
+
+class RunCliTests(unittest.TestCase):
+    def test_rules_symlink_happy_path_call_order(self):
+        call_order: list[str] = []
+        plan = make_plan(approved=False)
+        reviewed = make_plan(approved=True)
+        with patch("safety.validate_roots", side_effect=lambda *a: call_order.append("validate_roots")), patch(
+            "scanner.scan_files", side_effect=lambda *a, **kw: call_order.append("scan_files") or make_files(selected=False)
+        ), patch("cli.select_files", side_effect=lambda f: call_order.append("select_files") or make_files(selected=True)), patch(
+            "workflow.create_plan", side_effect=lambda *a, **kw: call_order.append("create_plan") or plan
+        ), patch("cli.review_plan", side_effect=lambda p: call_order.append("review_plan") or reviewed), patch(
+            "safety.check_symlink_permission", side_effect=lambda *a: call_order.append("check_symlink_permission")
+        ), patch(
+            "executor.execute_plan",
+            side_effect=lambda *a, **kw: call_order.append("execute_plan") or [make_entry("COMMITTED")],
+        ) as mock_exec, patch(
+            "builtins.input",
+            side_effect=["1", "", "", "symlink", "rules", "ext .pdf 문서", "", "", "/tmp/job.jsonl"],
+        ), patch("sys.stdout", new_callable=io.StringIO):
+            cli.run_cli("src", "out")
+
+        self.assertEqual(
+            call_order,
+            [
+                "validate_roots",
+                "scan_files",
+                "select_files",
+                "create_plan",
+                "review_plan",
+                "check_symlink_permission",
+                "execute_plan",
+            ],
+        )
+        self.assertFalse(mock_exec.call_args.kwargs["move_confirmed"])
+
+    def test_empty_selection_skips_classification_and_execution(self):
+        with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
+            "cli.select_files", return_value=make_files(selected=False)
+        ), patch("workflow.create_plan") as mock_create, patch("executor.execute_plan") as mock_exec, patch(
+            "builtins.input", side_effect=["1", "", ""]
+        ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.run_cli("src", "out")
+        mock_create.assert_not_called()
+        mock_exec.assert_not_called()
+        self.assertIn("선택된 파일이 없습니다", stdout.getvalue())
+
+    def test_llm_without_excerpts_and_declined_blocks_create_plan(self):
+        req = {"files": make_files(), "output_dirs": [], "excerpts": []}
+        with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
+            "cli.select_files", return_value=make_files(selected=True)
+        ), patch("content.extract_excerpts") as mock_extract, patch(
+            "content.build_llm_request", return_value=req
+        ) as mock_build, patch("cli.confirm_llm_request", return_value=False), patch(
+            "workflow.create_plan"
+        ) as mock_create, patch(
+            "builtins.input", side_effect=["1", "", "", "symlink", "llm", "n"]
+        ), patch("sys.stdout", new_callable=io.StringIO):
+            cli.run_cli("src", "out")
+        mock_extract.assert_not_called()
+        self.assertEqual(mock_build.call_args.args[2], [])
+        mock_create.assert_not_called()
+
+    def test_llm_with_excerpts_and_runtime_error_fallback_to_rules(self):
+        excerpts = [{"file_id": "f_0001", "text": "", "error": "암호 보호됨"}]
+        req = {"files": make_files(), "output_dirs": [], "excerpts": []}
+        reviewed = make_plan(approved=False)
+        with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
+            "cli.select_files", return_value=make_files(selected=True)
+        ), patch("content.extract_excerpts", return_value=excerpts) as mock_extract, patch(
+            "content.build_llm_request", return_value=req
+        ), patch("cli.confirm_llm_request", return_value=True), patch(
+            "workflow.create_plan", side_effect=[RuntimeError("API 오류"), reviewed]
+        ) as mock_create, patch("cli.review_plan", return_value=reviewed), patch(
+            "builtins.input",
+            side_effect=["1", "", "", "symlink", "llm", "y", "f_0001", "300", "", "", "y", "ext .pdf 문서", "", ""],
+        ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.run_cli("src", "out")
+        mock_extract.assert_called_once()
+        self.assertIn("암호 보호됨", stdout.getvalue())
+        self.assertEqual(mock_create.call_args_list[1].kwargs["method"], "rules")
+
+    def test_move_mode_requires_two_warnings_and_passes_move_confirmed(self):
+        reviewed = make_plan(action="move", approved=True)
+        # 1차 경고 거절
+        with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
+            "cli.select_files", return_value=make_files(selected=True)
+        ), patch("workflow.create_plan") as mock_create, patch(
+            "builtins.input", side_effect=["1", "", "", "move", "n"]
+        ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.run_cli("src", "out")
+        mock_create.assert_not_called()
+        self.assertIn("되돌리기(롤백)가 불가능", stdout.getvalue())
+
+        # 1차 동의 후 2차 최종 경고 거절
+        with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
+            "cli.select_files", return_value=make_files(selected=True)
+        ), patch("workflow.create_plan", return_value=reviewed), patch("cli.review_plan", return_value=reviewed), patch(
+            "executor.execute_plan"
+        ) as mock_exec, patch(
+            "builtins.input", side_effect=["1", "", "", "move", "y", "rules", "ext .pdf 문서", "", "", "n"]
+        ), patch("sys.stdout", new_callable=io.StringIO):
+            cli.run_cli("src", "out")
+        mock_exec.assert_not_called()
+
+        # 1차·2차 모두 동의 시 move_confirmed=True
+        with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
+            "cli.select_files", return_value=make_files(selected=True)
+        ), patch("workflow.create_plan", return_value=reviewed), patch("cli.review_plan", return_value=reviewed), patch(
+            "executor.execute_plan", return_value=[make_entry()]
+        ) as mock_exec, patch(
+            "builtins.input",
+            side_effect=["1", "", "", "move", "y", "rules", "ext .pdf 문서", "", "", "y", "/tmp/job.jsonl"],
+        ), patch("sys.stdout", new_callable=io.StringIO):
+            cli.run_cli("src", "out")
+        self.assertTrue(mock_exec.call_args.kwargs["move_confirmed"])
+
+    def test_no_approved_items_skips_execute_plan(self):
+        reviewed = make_plan(approved=False)
+        with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
+            "cli.select_files", return_value=make_files(selected=True)
+        ), patch("workflow.create_plan", return_value=reviewed), patch("cli.review_plan", return_value=reviewed), patch(
+            "executor.execute_plan"
+        ) as mock_exec, patch(
+            "builtins.input", side_effect=["1", "", "", "symlink", "rules", "ext .pdf 문서", "", ""]
+        ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.run_cli("src", "out")
+        mock_exec.assert_not_called()
+        self.assertIn("승인된 항목이 없어", stdout.getvalue())
+
+    def test_load_plan_calls_prepare_review_before_review_and_execute(self):
+        order: list[str] = []
+        loaded = make_plan(approved=True)
+        prepared = make_plan(approved=False)
+        reviewed = make_plan(approved=True)
+        with patch("safety.validate_roots"), patch(
+            "planner.load_plan", side_effect=lambda p: order.append("load_plan") or loaded
+        ), patch("workflow.prepare_review", side_effect=lambda p: order.append("prepare_review") or prepared), patch(
+            "cli.review_plan", side_effect=lambda p: order.append("review_plan") or reviewed
+        ), patch("safety.check_symlink_permission"), patch(
+            "executor.execute_plan", side_effect=lambda *a, **kw: order.append("execute_plan") or [make_entry()]
+        ), patch("builtins.input", side_effect=["2", "/tmp/plan.json", "/tmp/job.jsonl"]), patch(
+            "sys.stdout", new_callable=io.StringIO
+        ):
+            cli.run_cli("src", "out")
+        self.assertEqual(order, ["load_plan", "prepare_review", "review_plan", "execute_plan"])
+
+    def test_partial_execution_error_reports_journal_path_and_recovery(self):
+        reviewed = make_plan(approved=True)
+        journal_abs = str(Path("/tmp/job.jsonl").resolve())
+        with patch("safety.validate_roots"), patch("planner.load_plan", return_value=reviewed), patch(
+            "workflow.prepare_review", return_value=reviewed
+        ), patch("cli.review_plan", return_value=reviewed), patch("safety.check_symlink_permission"), patch(
+            "executor.execute_plan", side_effect=OSError("권한 부족")
+        ), patch("builtins.input", side_effect=["2", "/tmp/plan.json", "/tmp/job.jsonl"]), patch(
+            "sys.stdout", new_callable=io.StringIO
+        ) as stdout:
+            cli.run_cli("src", "out")
+        out = stdout.getvalue()
+        self.assertIn(journal_abs, out)
+        self.assertIn("일부 작업", out)
+
+    def test_resume_job_and_history_rollback_with_conflict(self):
+        with patch("safety.validate_roots"), patch("planner.load_plan", return_value=make_plan()), patch(
+            "journal.read_entries", return_value=[make_entry("PENDING")]
+        ), patch("executor.resume_job", return_value=[make_entry("COMMITTED")]) as mock_resume, patch(
+            "builtins.input", side_effect=["3", "/tmp/plan.json", "/tmp/job.jsonl"]
+        ), patch("sys.stdout", new_callable=io.StringIO):
+            cli.run_cli("src", "out")
+        mock_resume.assert_called_once()
+
+        with patch("safety.validate_roots"), patch(
+            "journal.read_entries", return_value=[make_entry("COMMITTED")]
+        ), patch("executor.rollback_job", return_value=[make_entry("CONFLICT")]) as mock_rollback, patch(
+            "builtins.input", side_effect=["4", "/tmp/job.jsonl", "y"]
+        ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.run_cli("src", "out")
+        mock_rollback.assert_called_once()
+        self.assertIn("CONFLICT", stdout.getvalue())
+
+    def test_not_implemented_error_handled_gracefully(self):
+        with patch("safety.validate_roots"), patch(
+            "scanner.scan_files", side_effect=NotImplementedError("TODO: scan_files")
+        ), patch("builtins.input", side_effect=["1", "", ""]), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.run_cli("src", "out")
+        self.assertIn("TODO: scan_files", stdout.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,5 @@
 import { createGame, applyEvent } from "../market/engine.mjs";
+import { LISTINGS } from "./listings.mjs";
 import { TRADING_COSTS, calculateTradingCost } from "./trading-costs.mjs";
 import { createRandom } from "./random.mjs";
 import { roundToTick, isOnTick } from "./ticks.mjs";
@@ -10,8 +11,6 @@ const MAX_LOG = 50; // 뉴스·체결 내역 보관 개수
 const VOLATILITY = 0.012; // 턴마다 가격이 움직이는 정도 (표준편차 1.2%)
 const MAX_DRIFT = 0.08; // 뉴스 없는 한 턴의 최대 변동 ±8%
 const BOOK_DEPTH = 5; // 호가 단계 수
-const BASE_VOLUME = { samsong: 1_500_000, hanbit: 500_000 };
-const DEFAULT_BASE_VOLUME = 300_000;
 // 팀 리뷰용 배당 규칙. 시작 이후 10턴마다 삼송전자 주당 500원.
 export const DIVIDEND_INTERVAL = 10;
 export const DIVIDEND_PER_SHARE = Object.freeze({ samsong: 500 });
@@ -25,7 +24,7 @@ export class GameError extends Error {
   }
 }
 
-const baseVolume = (stockId) => BASE_VOLUME[stockId] ?? DEFAULT_BASE_VOLUME;
+const baseVolume = (stockId) => LISTINGS.find((listing) => listing.id === stockId)?.volume ?? 300_000;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -40,7 +39,7 @@ export class Market {
     if (!Number.isSafeInteger(seed) || seed < 0) {
       throw new GameError("seed는 0 이상의 정수여야 합니다.");
     }
-    const base = createGame();
+    const base = createGame(); // 시작 현금은 엔진 기본값을 따른다
     this.seed = seed;
     this.random = createRandom(seed);
     this.turn = HISTORY_TURNS;
@@ -48,7 +47,7 @@ export class Market {
     this.cash = base.cash;
     this.totalFees = 0;
     this.realizedPnl = 0; // 매도로 확정된 손익 누적 (비용 차감 전)
-    this.stocks = base.stocks.map((stock) => this.#createStock(stock));
+    this.stocks = LISTINGS.map((listing) => this.#createStock(listing));
     this.orders = []; // 체결을 기다리는 지정가 주문
     this.trades = []; // 체결 내역 (최신이 앞)
     this.news = []; // 반영된 뉴스 (최신이 앞)
@@ -81,7 +80,9 @@ export class Market {
   snapshot() {
     const stocks = this.stocks.map((stock) => ({
       id: stock.id,
+      code: stock.code,
       name: stock.name,
+      sector: stock.sector,
       price: this.price(stock),
       previousClose: stock.candles.at(-2).close,
       holding: stock.holding,
@@ -310,7 +311,7 @@ export class Market {
   }
 
   // 현재가에서 거꾸로 거슬러 올라가며 지난 턴 기록을 만든다. 마지막 종가 = 엔진 초기 가격.
-  #createStock({ id, name, price }) {
+  #createStock({ id, code, name, sector, price }) {
     const closes = [roundToTick(price)];
     for (let i = 1; i < HISTORY_TURNS; i += 1) {
       closes.unshift(roundToTick(closes[0] / (1 + this.#drift())));
@@ -321,6 +322,6 @@ export class Market {
       previous = close;
       return candle;
     });
-    return { id, name, holding: 0, averagePrice: 0, candles, book: this.#makeBook(id) };
+    return { id, code, name, sector, holding: 0, averagePrice: 0, candles, book: this.#makeBook(id) };
   }
 }

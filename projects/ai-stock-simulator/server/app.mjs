@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { Market, GameError } from "./market.mjs";
+import { createContractRouter } from "./contract-routes.mjs";
 
 const uiDir = fileURLToPath(new URL("../ui/", import.meta.url));
 
@@ -60,6 +61,9 @@ export function createApp({ market = new Market() } = {}) {
     const order = market.cancelOrder(Number(req.params.id));
     res.json({ order, game: market.snapshot() });
   });
+
+  // 화면 어댑터 계약 1.0.0 모양의 API (contract-routes.mjs)
+  app.use("/api/v1", createContractRouter(market));
 
   // 거래 화면(ui/ 폴더)이 있으면 같은 주소에서 보여준다. http://localhost:3000/
   app.use(express.static(uiDir));

@@ -24,6 +24,13 @@ def test_rule_is_certain_of_its_choice(obs):
     assert probs[mv] == sum(probs.values()) == 1
 
 
+def test_rl_is_the_shipped_ppo_with_the_same_maneuver_names(obs):
+    mv, probs = load_decider("rl")(obs, "hold_course")
+    assert tuple(probs) == MANEUVERS  # Laya는 이 이름 그대로 연습생의 답을 배운다
+    assert sum(probs.values()) == pytest.approx(1)
+    assert mv == max(probs, key=probs.get)
+
+
 def test_taught_laya_gets_the_scene_and_the_last_maneuver(obs, monkeypatch, tmp_path):
     loaded, asked = [], []
 

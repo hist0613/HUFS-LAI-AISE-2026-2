@@ -21,7 +21,7 @@ QUESTIONS = {
     },
 }
 MANEUVERS = tuple(QUESTIONS["maneuver"]["criteria"])
-DECIDERS = ("none", "rule", "laya", "laya-rule", "laya-rl")
+DECIDERS = ("none", "rule", "rl", "laya", "laya-rule", "laya-rl")
 MODELS = Path(__file__).resolve().parent.parent / "models"  # 배운 Laya를 두는 폴더. 하나에 0.6 GB라 저장소에는 올리지 않는다
 
 
@@ -43,6 +43,9 @@ def load_decider(name):
         return lambda obs, last: certain("hold_course")
     if name == "rule":
         return lambda obs, last: certain(rule(obs)[0])
+    if name == "rl":
+        from drone_rl.rl import load_rl  # torch를 불러오니 연습생을 쓸 때만 불러온다
+        return load_rl(MODELS / "ppo-final.pt")
     if name != "laya" and not (MODELS / name).is_dir():
         raise FileNotFoundError(f"배운 Laya 폴더가 없다: {MODELS / name}")
 

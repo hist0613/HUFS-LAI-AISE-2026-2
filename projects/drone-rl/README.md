@@ -80,6 +80,7 @@
 |---|---|
 | `none` | 판단 없이 끝까지 `hold_course` (기준선) |
 | `rule` | 위 표의 규칙 (`rule.py`) |
+| `rl` | 강화학습 모델(`models/ppo-final.pt`)이 장면 요약과 직전 행동을 보고 고름 (`rl.py`) |
 | `laya` | Laya 기본 모델에 장면 요약과 직전 행동을 주고, 여섯 행동 중 무엇을 할지 물음 (`judge.py`) |
 | `laya-rule`, `laya-rl` | 같은 질문을 규칙에게 배운 Laya, 강화학습 모델에게 배운 Laya에게 함 |
 
@@ -119,7 +120,7 @@ python -m pytest                                          # 테스트
 
 | 옵션 | 뜻 | 기본값 |
 |---|---|---|
-| `--decide` | `none` / `rule` / `laya` / `laya-rule` / `laya-rl` | `rule` |
+| `--decide` | `none` / `rule` / `rl` / `laya` / `laya-rule` / `laya-rl` | `rule` |
 | `--seed` | 시드. 바꾸면 드론 출발 위치와 장애물 배치가 달라짐 | `0` |
 | `--seconds` | 최대 비행 시간(초) | `60` |
 | `--video` | 비행 영상(mp4) 저장 경로 | 저장 안 함 |

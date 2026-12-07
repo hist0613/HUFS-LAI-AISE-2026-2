@@ -8,7 +8,31 @@ def select_files(files: list[ScannedFile]) -> list[ScannedFile]:
 
     TODO: selected만 변경, 취소는 모든 selected=False. 원본 목록은 수정하지 않는다.
     """
-    raise NotImplementedError("TODO: CLI select_files")
+    # 선택 상태는 파일별 복사본에 반영한다.
+    result = [file.copy() for file in files]
+    while result:
+        for number, file in enumerate(result, start=1):
+            mark = "x" if file["selected"] else " "
+            print(f"{number:>3}. [{mark}] {file['rel_path']!r}")
+        try:
+            command = input("파일 번호로 선택 전환 | Enter 확정 | q 취소: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            command = "q"
+        if not command:
+            break
+        if command.casefold() == "q":
+            for file in result:
+                file["selected"] = False
+            break
+        try:
+            index = int(command) - 1
+        except ValueError:
+            index = -1
+        if 0 <= index < len(result):
+            result[index]["selected"] = not result[index]["selected"]
+        else:
+            print("목록에 있는 파일 번호를 입력하세요.")
+    return result
 
 
 def confirm_llm_request(request: LLMRequest) -> bool:

@@ -11,7 +11,7 @@ cd projects/ai-stock-simulator/server
 npm install
 npm start                       # http://localhost:3000
 SEED=2026 npm start             # 매번 같은 시장으로 시작 (시연용)
-TURN_INTERVAL_MS=5000 npm start # 5초마다 자동으로 턴 진행
+TURN_INTERVAL_MS=5000 npm start # 5초마다 자동으로 턴 진행 (장마감에서 멈춤)
 npm test
 ```
 
@@ -22,6 +22,7 @@ npm test
 | 항목 | 현재 규칙 | 바꿀 곳 |
 | --- | --- | --- |
 | 시간 | 턴 단위. 시작 시 8턴 기록을 만들어 둔다 | `HISTORY_TURNS` |
+| 라운드 | 30턴이 끝나면 장마감(`CLOSED`). 미체결 주문은 만료되고, 다시 시작 전까지 턴·주문·뉴스를 거절 | `MAX_TURNS` |
 | 턴 변동 | 평균 0, 표준편차 1.2%, 최대 ±8% | `VOLATILITY`, `MAX_DRIFT` |
 | 가격 | 모든 가격을 한국거래소 호가 단위로 맞춘다 | `ticks.mjs` |
 | 뉴스 | 엔진으로 계산한 뒤 호가 단위로 맞춰 현재 턴 종가에 바로 반영 | `applyNews` |
@@ -39,7 +40,7 @@ npm test
 | GET | `/api/health` | | `{ ok: true }` |
 | GET | `/api/game` | | 게임 상태 |
 | POST | `/api/game/reset` | `{ seed? }` | `{ game }` |
-| POST | `/api/turns` | `{ count? }` (1~100, 기본 1) | `{ game }` |
+| POST | `/api/turns` | `{ count? }` (1~남은 턴, 기본 1) | `{ game }` |
 | GET | `/api/news` | | 뉴스 목록 (최신이 앞) |
 | POST | `/api/events` | `{ headline, stockId, changePercent }` | `201 { news, game }` |
 | POST | `/api/orders` | `{ stockId, side, type, price?, quantity }` | `201 { order, trade, game }` |
@@ -54,6 +55,7 @@ npm test
 ```js
 {
   seed, turn,                 // 현재 턴 번호 (화면 상단 "현재 n턴")
+  maxTurns, marketPhase,      // 30, "OPEN" | "CLOSED"
   initialCash,                // 1,000,000 (수익률 기준)
   cash,                       // 보유 현금
   availableCash,              // 대기 매수 주문에 묶인 돈을 뺀 주문 가능 현금
@@ -93,8 +95,7 @@ npm test
 - `ui/http-adapter.mjs`가 이 API를 동기 요청으로 불러 계약 메서드를 제공한다. `index.html`에서
   `main.mjs`보다 먼저 `<script type="module" src="./http-adapter.mjs"></script>`로 불러오면,
   서버가 응답할 때만 등록되고 정적 서버로 열면 기존 데모 어댑터가 쓰인다.
-- 서버에 아직 없는 규칙: 라운드 종료(`maxTurns: null`, 항상 `OPEN`), 가격 제한폭(`priceLimitRatio` 없음),
-  최우선 호가 체결(서버는 현재가 체결). 호가 가격은 매수 1호가 = 현재가로 붙인다.
+- 30턴 장마감 상태를 화면에 전달한다. 종목 확장·종목별 배당·가격 제한폭·최우선 호가 체결은 별도 통합 PR이다.
 
 ## 배당 규칙 초안
 

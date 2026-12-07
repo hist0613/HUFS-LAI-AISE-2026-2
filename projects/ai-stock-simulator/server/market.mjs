@@ -15,6 +15,7 @@ const DEFAULT_BASE_VOLUME = 300_000;
 // 팀 리뷰용 배당 규칙. 시작 이후 10턴마다 삼송전자 주당 500원.
 export const DIVIDEND_INTERVAL = 10;
 export const DIVIDEND_PER_SHARE = Object.freeze({ samsong: 500 });
+export const MAX_TURNS = 30; // 이 턴이 끝나면 장마감 (화면 데모와 같음)
 
 // 게임 규칙 위반(현금 부족 등). status는 HTTP 응답 코드로 쓴다.
 export class GameError extends Error {
@@ -56,6 +57,7 @@ export class Market {
     this.totalDividends = 0;
     this.lastDividendTurn = HISTORY_TURNS;
     this.nextId = { order: 1, trade: 1, news: 1 };
+    this.marketPhase = "OPEN"; // MAX_TURNS에 도달하면 "CLOSED"
   }
 
   // ── 조회 ──
@@ -93,6 +95,8 @@ export class Market {
     const equity = this.cash + stocks.reduce((sum, stock) => sum + stock.holding * stock.price, 0);
     return structuredClone({
       seed: this.seed,
+      maxTurns: MAX_TURNS,
+      marketPhase: this.marketPhase,
       turn: this.turn,
       initialCash: this.initialCash,
       config: TRADING_COSTS,
@@ -117,6 +121,7 @@ export class Market {
 
   // 턴을 하나 넘긴다. 모든 종목에 새 캔들이 생기고 지정가 주문 체결을 확인한다.
   advanceTurn() {
+    this.#assertOpen();
     this.#payDividends(this.turn + 1);
     this.turn += 1;
     for (const stock of this.stocks) {
@@ -128,10 +133,20 @@ export class Market {
       stock.book = this.#makeBook(stock.id);
       this.#matchOrders(stock, candle.low, candle.high);
     }
+    if (this.turn >= MAX_TURNS) {
+      this.marketPhase = "CLOSED";
+      this.orders = []; // 체결되지 않은 지정가 주문은 장마감과 함께 만료된다
+    }
+  }
+
+  // 남은 턴 수. 장마감이면 0이다.
+  remainingTurns() {
+    return this.marketPhase === "CLOSED" ? 0 : MAX_TURNS - this.turn;
   }
 
   // 뉴스를 지금 턴에 바로 반영한다. 가격 계산과 검사는 market/engine.mjs를 그대로 쓴다.
   applyNews(event) {
+    this.#assertOpen();
     const updated = applyEvent(this.stocks.map((stock) => ({ id: stock.id, price: this.price(stock) })), event);
     const stock = this.stocks.find((item) => item.id === event.stockId);
     const before = this.price(stock);
@@ -163,6 +178,7 @@ export class Market {
   // 시장가, 또는 현재가로 바로 살 수 있는 지정가는 즉시 현재가로 체결한다.
   // 나머지 지정가는 대기 주문이 되고, 이후 가격이 닿으면 주문 가격으로 체결한다.
   placeOrder(input) {
+    this.#assertOpen();
     if (!isPlainObject(input)) throw new GameError("주문은 객체여야 합니다.");
     const stock = this.stocks.find((item) => item.id === input.stockId);
     if (!stock) throw new GameError("등록된 종목 ID가 필요합니다.");
@@ -211,6 +227,10 @@ export class Market {
   }
 
   // ── 내부 계산 ──
+
+  #assertOpen() {
+    if (this.marketPhase === "CLOSED") throw new GameError("시뮬레이션 라운드가 종료되었습니다. 다시 시작하세요.");
+  }
 
   // 지급 턴 시작 시 실제 보유량 기준. 해당 턴의 지정가 체결보다 먼저 확정한다.
   #payDividends(turn) {

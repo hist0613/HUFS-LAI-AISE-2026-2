@@ -75,13 +75,13 @@ test("지급 턴의 지정가 체결은 배당 기준 수량을 바꾸지 않는
   }
 });
 
-test("내역 보관 한도와 별개로 누적액을 유지하고 새 게임에서 초기화한다", () => {
+test("라운드 종료까지 배당 누적액을 유지하고 새 게임에서 초기화한다", () => {
   const market = new Market({ seed: 2026 });
   const initial = market.snapshot();
   buy(market);
-  advance(market, 510);
-  assert.equal(market.snapshot().dividends.length, 50);
-  assert.equal(market.snapshot().totalDividends, 51_000);
+  advance(market, market.remainingTurns());
+  assert.equal(market.snapshot().dividends.length, 2);
+  assert.equal(market.snapshot().totalDividends, 2_000);
   market.reset({ seed: 2026 });
   assert.deepEqual(market.snapshot(), initial);
   buy(market);

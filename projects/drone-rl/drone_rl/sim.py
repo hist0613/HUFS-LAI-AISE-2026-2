@@ -43,6 +43,13 @@ _GATE_HALF_GAP = 1.15
 _GATE_ANGULAR_FREQUENCY = 0.78  # rad/s
 _GATE_WALL_HALF_WIDTH = 23.0
 
+if gap := os.environ.get("DRONE_RL_GATE_GAP"):
+    _GATE_HALF_GAP = float(gap) / 2
+if period := os.environ.get("DRONE_RL_GATE_PERIOD"):
+    _GATE_ANGULAR_FREQUENCY = 2 * math.pi / float(period)
+if half_length := os.environ.get("DRONE_RL_SWEEPER_HALF_LENGTH"):
+    _SWEEPER_HALF_LENGTH = float(half_length)
+
 
 def _model_path():
     # X2 모델 파일의 경로를 지정하면 인터넷 연결 없이 실행할 수 있다.

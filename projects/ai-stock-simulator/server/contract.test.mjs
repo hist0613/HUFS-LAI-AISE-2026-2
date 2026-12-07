@@ -101,3 +101,13 @@ test("턴 결과에 체결된 지정가 주문·배당이 담기고, 다시 시�
     const reset = await send("POST", "/reset", { seed: 2026 });
     assert.deepEqual([reset.body.ok, reset.body.state], [true, initial]);
   }));
+
+test("종목 10개의 ID·코드·이름·업종·시작가가 화면 데모와 같다", () =>
+  withServer(async (send) => {
+    const pick = (stocks) => stocks.map(({ id, code, name, sector }) => ({ id, code, name, sector }));
+    const { body: state } = await send("GET", "/state");
+    const mock = createMockAdapter().getState();
+    assert.equal(state.stocks.length, 10);
+    assert.deepEqual(pick(state.stocks), pick(mock.stocks));
+    assert.deepEqual(state.stocks.map((stock) => stock.candles.at(-1).close), mock.stocks.map((stock) => stock.candles[0].open));
+  }));

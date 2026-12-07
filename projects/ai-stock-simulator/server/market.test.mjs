@@ -47,12 +47,12 @@ test("시작 상태는 화면이 쓰는 값을 모두 갖고, 같은 시드면 �
 
 test("턴을 넘기면 모든 종목에 새 캔들이 생긴다", () => {
   const market = new Market({ seed: SEED });
-  for (let i = 0; i < 30; i += 1) market.advanceTurn();
+  for (let i = 0; i < 22; i += 1) market.advanceTurn(); // 8턴 → 마지막 30턴
   const game = market.snapshot();
-  assert.equal(game.turn, 38);
+  assert.equal(game.turn, 30);
   for (const stock of game.stocks) {
-    assert.equal(stock.candles.length, 38);
-    assert.equal(stock.candles.at(-1).turn, 38);
+    assert.equal(stock.candles.length, 30);
+    assert.equal(stock.candles.at(-1).turn, 30);
     assert.equal(stock.price, stock.candles.at(-1).close);
     assertValidCandles(stock.candles);
   }

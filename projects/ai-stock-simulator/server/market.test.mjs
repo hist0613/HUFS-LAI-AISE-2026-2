@@ -82,32 +82,33 @@ test("잘못된 뉴스는 엔진 오류로 거부하고 상태를 바꾸지 않�
   assert.deepEqual(market.snapshot(), before);
 });
 
-test("시장가 매수·매도는 현재가로 바로 체결하고 평균 단가를 계산한다", () => {
+test("시장가 매수는 매도 1호가, 매도는 매수 1호가에 바로 체결하고 평균 단가를 계산한다", () => {
   const market = new Market({ seed: SEED });
-  market.placeOrder({ stockId: "samsong", side: "buy", type: "market", quantity: 2 });
-  market.applyNews({ ...sampleEvent, changePercent: 10 }); // 55,000
+  market.placeOrder({ stockId: "samsong", side: "buy", type: "market", quantity: 2 }); // 매도 1호가 50,100
+  market.applyNews({ ...sampleEvent, changePercent: 10 }); // 55,000 (매도 1호가 55,100)
   const { order, trade } = market.placeOrder({ stockId: "samsong", side: "buy", type: "market", quantity: 2 });
   assert.equal(order.status, "filled");
-  assert.equal(trade.price, 55_000);
+  assert.equal(trade.price, 55_100);
   let game = market.snapshot();
   assert.equal(stockOf(game).holding, 4);
-  assert.equal(stockOf(game).averagePrice, 52_500);
-  assert.equal(game.cash, 1_000_000 - 100_015 - 110_017);
+  assert.equal(stockOf(game).averagePrice, 52_600);
+  assert.equal(game.cash, 1_000_000 - 100_215 - 110_217);
 
   const sold = market.placeOrder({ stockId: "samsong", side: "sell", type: "market", quantity: 4 });
-  assert.equal(sold.trade.realizedProfit, (55_000 - 52_500) * 4);
+  assert.equal(sold.trade.price, 55_000); // 매수 1호가 = 현재가
+  assert.equal(sold.trade.realizedProfit, (55_000 - 52_600) * 4);
   game = market.snapshot();
   assert.equal(stockOf(game).holding, 0);
   assert.equal(stockOf(game).averagePrice, 0);
-  assert.equal(game.cash, 1_009_539);
+  assert.equal(game.cash, 1_009_139);
   assert.equal(game.trades.length, 3);
 });
 
-test("현재가로 살 수 있는 지정가는 현재가로 바로 체결한다", () => {
+test("매도 1호가에 닿는 지정가 매수는 매도 1호가로 바로 체결한다", () => {
   const market = new Market({ seed: SEED });
   const { order, trade } = market.placeOrder({ stockId: "samsong", side: "buy", type: "limit", price: 50_800, quantity: 1 });
   assert.equal(order.status, "filled");
-  assert.equal(trade.price, 50_000);
+  assert.equal(trade.price, 50_100);
 });
 
 test("지정가 대기 주문은 돈을 묶어 두고, 가격이 닿으면 주문 가격으로 체결한다", () => {

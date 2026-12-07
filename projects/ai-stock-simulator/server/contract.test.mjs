@@ -6,7 +6,7 @@ import { isOnTick } from "./ticks.mjs";
 import { createMockAdapter } from "../ui/mock-adapter.mjs";
 
 // 서버에 아직 없는 규칙의 필드. 규칙을 추가하면 여기서 지운다.
-const NOT_YET = ["priceLimitRatio"];
+const NOT_YET = [];
 const assertSameKeys = (actual, expected, name) => assert.deepEqual(
   Object.keys(expected).filter((key) => !(key in actual) && !NOT_YET.includes(key)), [], `${name}에 없는 필드`);
 const buy = { stockId: "samsong", side: "buy", type: "market", quantity: 2 };

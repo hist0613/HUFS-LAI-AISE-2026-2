@@ -32,7 +32,7 @@ test("상태는 화면 계약(mock-adapter)과 같은 필드를 갖고 호가는
   withServer(async (send) => {
     await send("POST", "/orders", buy);
     await send("POST", "/orders", { ...buy, type: "limit", price: 40_000, quantity: 1 });
-    for (let i = 0; i < 10; i += 1) await send("POST", "/turns"); // 18턴 배당
+    for (let i = 0; i < 10; i += 1) await send("POST", "/turns"); // 10·15턴 배당
     const { body: state } = await send("GET", "/state");
     const mock = createMockAdapter().getState();
     const mockTrade = mock.history.find((entry) => entry.type === "BUY");
@@ -88,14 +88,15 @@ test("턴 결과에 체결된 지정가 주문·배당이 담기고, 다시 시�
   withServer(async (send, market) => {
     const initial = (await send("GET", "/state")).body;
     await send("POST", "/orders", buy);
-    for (let i = 0; i < 9; i += 1) await send("POST", "/turns");
+    for (let i = 0; i < 11; i += 1) await send("POST", "/turns"); // 19턴
     const current = (await send("GET", "/state")).body.stocks[0].candles.at(-1).close;
     await send("POST", "/orders", { ...buy, type: "limit", price: current - 1_000, quantity: 1 });
     market.random.normal = () => -10; // 다음 턴 가격을 크게 내려 지정가에 닿게 한다
     const { body } = await send("POST", "/turns");
-    assert.equal(body.state.turn, 18);
+    assert.equal(body.state.turn, 20); // 삼송전자 배당 턴. 이번 턴에 체결된 1주까지 3주에 지급한다
     assert.deepEqual(body.filledOrders.map((order) => order.status), ["FILLED"]);
-    assert.deepEqual(body.dividends.map((entry) => entry.netAmount), [1_000]);
+    const perShare = Math.round(body.state.stocks[0].candles.at(-1).close * 0.004);
+    assert.deepEqual(body.dividends.map((entry) => [entry.quantity, entry.netAmount]), [[3, perShare * 3]]);
     assert.ok(body.events.some((event) => event.category === "dividend"));
 
     const reset = await send("POST", "/reset", { seed: 2026 });

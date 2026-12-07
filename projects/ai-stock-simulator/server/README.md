@@ -76,6 +76,26 @@ npm test
 화면 예제 데이터(`ui/app.mjs`의 `sample`)와 대응: `stocks[].candles`, `holding`, `averagePrice`, `book`, `initialCash`, `cash`는 같은 이름이다.
 화면에서 매수 가능 금액은 `cash` 대신 `availableCash`를 쓰면 대기 주문까지 반영된다.
 
+## 화면 어댑터 계약 API (`/api/v1`)
+
+거래 화면의 어댑터 계약 1.0.0(기준 구현 `ui/mock-adapter.mjs`)과 같은 모양으로 응답한다.
+위 `/api` 주소는 그대로 유지한다. 변환은 `contract.mjs`, 주소는 `contract-routes.mjs`에 있다.
+
+| 요청 | 주소 | 계약 메서드 | 응답 |
+| --- | --- | --- | --- |
+| GET | `/api/v1/state` | `getState` | 계약 상태 (`mode: "live"`) |
+| POST | `/api/v1/orders` | `submitOrder` | `{ ok, code: "FILLED"\|"OPEN", message, order, trade, state }` |
+| DELETE | `/api/v1/orders/:id` | `cancelOrder` | `{ ok, message, state }` |
+| POST | `/api/v1/turns` | `nextTurn` | `{ ok, events, filledOrders, dividends, state }` |
+| POST | `/api/v1/reset` | `resetGame` | `{ ok, state }` |
+
+- 규칙 위반은 `400`(없는 주문은 `404`)과 `{ ok: false, code: "REJECTED", message, state }`이며 상태는 바뀌지 않는다.
+- `ui/http-adapter.mjs`가 이 API를 동기 요청으로 불러 계약 메서드를 제공한다. `index.html`에서
+  `main.mjs`보다 먼저 `<script type="module" src="./http-adapter.mjs"></script>`로 불러오면,
+  서버가 응답할 때만 등록되고 정적 서버로 열면 기존 데모 어댑터가 쓰인다.
+- 서버에 아직 없는 규칙: 라운드 종료(`maxTurns: null`, 항상 `OPEN`), 가격 제한폭(`priceLimitRatio` 없음),
+  최우선 호가 체결(서버는 현재가 체결). 호가 가격은 매수 1호가 = 현재가로 붙인다.
+
 ## 배당 규칙 초안
 
 게임은 차트 예제 이력이 있는 8턴에서 시작한다. 이후 10턴이 지난 18턴,

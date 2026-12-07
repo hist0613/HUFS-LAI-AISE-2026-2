@@ -80,22 +80,22 @@ test("주문 체결·대기·취소", () =>
   withServer(async (base) => {
     const bought = await send("POST", `${base}/api/orders`, { stockId: "samsong", side: "buy", type: "market", quantity: 2 });
     assert.equal(bought.status, 201);
-    assert.equal(bought.body.trade.price, 50_000);
+    assert.equal(bought.body.trade.price, 50_100); // 매도 1호가
     assert.equal(bought.body.trade.fee, 15);
     assert.equal(bought.body.trade.tax, 0);
-    assert.equal(bought.body.trade.netAmount, 100_015);
+    assert.equal(bought.body.trade.netAmount, 100_215);
     assert.equal(bought.body.game.totalFees, 15);
     assert.deepEqual(bought.body.game.config, { commissionRate: 0.00015, sellTaxRate: 0.0018, priceLimitRatio: 0.3 });
-    assert.equal(bought.body.game.cash, 899_985);
+    assert.equal(bought.body.game.cash, 899_785);
     assert.equal(bought.body.game.stocks[0].holding, 2);
 
     const pending = await send("POST", `${base}/api/orders`, { stockId: "samsong", side: "buy", type: "limit", price: 40_000, quantity: 5 });
     assert.equal(pending.body.order.status, "pending");
-    assert.equal(pending.body.game.availableCash, 699_955);
+    assert.equal(pending.body.game.availableCash, 699_755);
 
     const cancelled = await send("DELETE", `${base}/api/orders/${pending.body.order.id}`);
     assert.equal(cancelled.body.order.status, "cancelled");
-    assert.equal(cancelled.body.game.availableCash, 899_985);
+    assert.equal(cancelled.body.game.availableCash, 899_785);
     assert.equal((await send("DELETE", `${base}/api/orders/999`)).status, 404);
 
     const short = await send("POST", `${base}/api/orders`, { stockId: "samsong", side: "sell", type: "market", quantity: 3 });
@@ -126,7 +126,7 @@ test("턴 API에서 배당 지급·조회·재시작이 이어진다", () =>
     });
     const result = await send("POST", `${base}/api/turns`, { count: 20 });
     assert.equal(result.status, 200);
-    assert.equal(result.body.game.cash, 901_985);
+    assert.equal(result.body.game.cash, 901_785);
     assert.equal(result.body.game.totalDividends, 2_000);
     assert.deepEqual(result.body.game.dividends.map((item) => item.turn), [28, 18]);
     assert.deepEqual(await getGame(base), result.body.game);

@@ -59,7 +59,7 @@ test("주문은 FILLED·OPEN 결과를 주고, 취소는 문자열 주문 ID로 
     const filled = await send("POST", "/orders", buy);
     assert.equal(filled.status, 201);
     assert.deepEqual([filled.body.ok, filled.body.code, filled.body.order], [true, "FILLED", null]);
-    assert.deepEqual([filled.body.trade.type, filled.body.trade.price, filled.body.trade.netAmount], ["BUY", 50_000, 100_015]);
+    assert.deepEqual([filled.body.trade.type, filled.body.trade.price, filled.body.trade.netAmount], ["BUY", 50_100, 100_215]);
 
     const open = await send("POST", "/orders", { ...buy, side: "sell", type: "limit", price: 60_000 });
     assert.equal(open.body.code, "OPEN");

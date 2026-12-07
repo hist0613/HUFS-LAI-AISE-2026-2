@@ -52,11 +52,11 @@ test("미보유·무배당 종목·지급 전 전량 매도에는 배당이 없�
 test("미체결 매수에는 지급하지 않고 매도 대기 주식에는 지급한다", () => {
   const market = new Market({ seed: 2026 });
   buy(market);
-  market.placeOrder({ stockId: "samsong", side: "sell", type: "limit", price: 1_000_000, quantity: 2 });
-  market.placeOrder({ stockId: "samsong", side: "buy", type: "limit", price: 1, quantity: 3 });
+  market.placeOrder({ stockId: "samsong", side: "sell", type: "limit", price: 60_000, quantity: 2 });
+  market.placeOrder({ stockId: "samsong", side: "buy", type: "limit", price: 40_000, quantity: 3 });
   advance(market, 10);
   assert.equal(market.snapshot().totalDividends, 1_000);
-  assert.equal(market.snapshot().availableCash, 900_982);
+  assert.equal(market.snapshot().availableCash, 780_967);
 });
 
 test("지급 턴의 지정가 체결은 배당 기준 수량을 바꾸지 않는다", () => {

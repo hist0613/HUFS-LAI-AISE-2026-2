@@ -85,7 +85,7 @@ test("주문 체결·대기·취소", () =>
     assert.equal(bought.body.trade.tax, 0);
     assert.equal(bought.body.trade.netAmount, 100_015);
     assert.equal(bought.body.game.totalFees, 15);
-    assert.deepEqual(bought.body.game.config, { commissionRate: 0.00015, sellTaxRate: 0.0018 });
+    assert.deepEqual(bought.body.game.config, { commissionRate: 0.00015, sellTaxRate: 0.0018, priceLimitRatio: 0.3 });
     assert.equal(bought.body.game.cash, 899_985);
     assert.equal(bought.body.game.stocks[0].holding, 2);
 

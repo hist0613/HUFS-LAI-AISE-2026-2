@@ -1,7 +1,6 @@
 // 서버 시장 상태를 화면 어댑터 계약 1.0.0 모양으로 바꾼다.
 // 계약의 기준 구현은 ui/mock-adapter.mjs다. 서버 규칙은 그대로 두고 응답 모양만 맞춘다.
 import { DIVIDEND_INTERVAL, DIVIDEND_PER_SHARE } from "./market.mjs";
-import { tickSize } from "./ticks.mjs";
 
 export const CONTRACT_VERSION = "1.0.0";
 
@@ -11,18 +10,7 @@ const STOCK_INFO = {
   hanbit: { code: "S00002", sector: "물류" },
 };
 
-const tickUp = (price) => price + tickSize(price);
-const tickDown = (price) => Math.max(1, price - tickSize(price - 1));
 const sentiment = (change) => change > 0 ? "positive" : change < 0 ? "negative" : "neutral";
-
-// 서버 호가는 잔량만 있으므로 가격을 붙인다. 매수 1호가 = 현재가, 매도 1호가 = 한 호가 위.
-function toBook(stock) {
-  let ask = stock.price, bid = tickUp(stock.price);
-  return {
-    asks: stock.book.asks.map((size) => [(ask = tickUp(ask)), size]),
-    bids: stock.book.bids.map((size) => [(bid = tickDown(bid)), size]),
-  };
-}
 
 function toStock(stock) {
   const perShare = DIVIDEND_PER_SHARE[stock.id] ?? 0;
@@ -38,7 +26,7 @@ function toStock(stock) {
     reservedHolding: stock.holding - stock.availableQuantity,
     averagePrice: stock.averagePrice,
     candles: stock.candles,
-    book: toBook(stock),
+    book: stock.quotes,
   };
 }
 

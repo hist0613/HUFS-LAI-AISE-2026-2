@@ -2,7 +2,7 @@ import { createGame, applyEvent } from "../market/engine.mjs";
 import { LISTINGS } from "./listings.mjs";
 import { TRADING_COSTS, calculateTradingCost } from "./trading-costs.mjs";
 import { createRandom } from "./random.mjs";
-import { roundToTick, isOnTick } from "./ticks.mjs";
+import { roundToTick, isOnTick, priceLimits, tickDown, tickUp } from "./ticks.mjs";
 
 // ── 시뮬레이션 설정 (회의에서 정하면 이 값만 바꾼다) ──
 const HISTORY_TURNS = 8; // 게임 시작 시 미리 만들어 두는 턴 수 (차트가 비지 않게)
@@ -11,6 +11,7 @@ const MAX_LOG = 50; // 뉴스·체결 내역 보관 개수
 const VOLATILITY = 0.012; // 턴마다 가격이 움직이는 정도 (표준편차 1.2%)
 const MAX_DRIFT = 0.08; // 뉴스 없는 한 턴의 최대 변동 ±8%
 const BOOK_DEPTH = 5; // 호가 단계 수
+export const PRICE_LIMIT_RATIO = 0.3; // 가격 제한폭: 이전 턴 종가 ±30% (화면 데모와 같음)
 
 // 게임 규칙 위반(현금 부족 등). status는 HTTP 응답 코드로 쓴다.
 export class GameError extends Error {
@@ -87,14 +88,15 @@ export class Market {
       availableQuantity: this.availableQuantity(stock),
       averagePrice: stock.averagePrice,
       candles: stock.candles,
-      book: stock.book,
+      book: { asks: stock.book.asks.map(([, size]) => size), bids: stock.book.bids.map(([, size]) => size) },
+      quotes: stock.book, // [가격, 잔량] 쌍. 매수 1호가 = 현재가 (상·하한가 근처는 범위 안으로 당긴다)
     }));
     const equity = this.cash + stocks.reduce((sum, stock) => sum + stock.holding * stock.price, 0);
     return structuredClone({
       seed: this.seed,
       turn: this.turn,
       initialCash: this.initialCash,
-      config: TRADING_COSTS,
+      config: { ...TRADING_COSTS, priceLimitRatio: PRICE_LIMIT_RATIO },
       totalFees: this.totalFees,
       realizedPnl: this.realizedPnl,
       cash: this.cash,
@@ -124,7 +126,7 @@ export class Market {
       const candle = this.#makeCandle(stock.id, previous, close, this.turn);
       stock.candles.push(candle);
       if (stock.candles.length > MAX_CANDLES) stock.candles.shift();
-      stock.book = this.#makeBook(stock.id);
+      stock.book = this.#makeBook(stock);
       this.#matchOrders(stock, candle.low, candle.high);
     }
     this.#payDividends(this.turn);
@@ -135,13 +137,14 @@ export class Market {
     const updated = applyEvent(this.stocks.map((stock) => ({ id: stock.id, price: this.price(stock) })), event);
     const stock = this.stocks.find((item) => item.id === event.stockId);
     const before = this.price(stock);
-    const after = roundToTick(updated.find((item) => item.id === stock.id).price);
+    const { lower, upper } = this.#limits(stock);
+    const after = clamp(roundToTick(updated.find((item) => item.id === stock.id).price), lower, upper);
     const candle = stock.candles.at(-1);
     candle.close = after;
     candle.high = Math.max(candle.high, after);
     candle.low = Math.min(candle.low, after);
     candle.volume += this.#volume(stock.id, Math.abs(after / before - 1));
-    stock.book = this.#makeBook(stock.id);
+    stock.book = this.#makeBook(stock);
     const news = {
       id: this.nextId.news++,
       turn: this.turn,
@@ -170,6 +173,10 @@ export class Market {
     if (input.type !== "market" && input.type !== "limit") throw new GameError("type은 market 또는 limit이어야 합니다.");
     if (!Number.isSafeInteger(input.quantity) || input.quantity < 1) throw new GameError("수량은 1 이상의 정수여야 합니다.");
     if (input.type === "limit" && !isOnTick(input.price)) throw new GameError("지정가는 호가 단위에 맞는 가격이어야 합니다.");
+    const { lower, upper } = this.#limits(stock);
+    if (input.type === "limit" && (input.price < lower || input.price > upper)) {
+      throw new GameError(`지정가는 가격 제한폭 ${lower.toLocaleString("ko-KR")}~${upper.toLocaleString("ko-KR")}원 안이어야 합니다.`);
+    }
 
     const { side, type, quantity } = input;
     const current = this.price(stock);
@@ -288,23 +295,39 @@ export class Market {
   }
 
   // 이전 종가에서 이번 종가까지 움직인 한 턴의 시가·고가·저가·종가·거래량
-  #makeCandle(stockId, previousClose, close, turn) {
+  // 이번 턴 가격 제한폭. 기준가는 이전 턴 종가다.
+  #limits(stock) {
+    return priceLimits(stock.candles.at(-2).close, PRICE_LIMIT_RATIO);
+  }
+
+  // 모든 가격은 이전 종가 기준 가격 제한폭 안으로 맞춘다.
+  #makeCandle(stockId, previousClose, rawClose, turn) {
     const r = this.random;
-    const open = roundToTick(previousClose * (1 + r.normal() * VOLATILITY * 0.25));
+    const { lower, upper } = priceLimits(previousClose, PRICE_LIMIT_RATIO);
+    const fit = (price) => clamp(roundToTick(price), lower, upper);
+    const close = fit(rawClose);
+    const open = fit(previousClose * (1 + r.normal() * VOLATILITY * 0.25));
     const top = Math.max(open, close);
     const bottom = Math.min(open, close);
-    const high = Math.max(top, roundToTick(top * (1 + Math.abs(r.normal()) * VOLATILITY * 0.4)));
-    const low = Math.min(bottom, roundToTick(bottom * (1 - Math.abs(r.normal()) * VOLATILITY * 0.4)));
+    const high = Math.max(top, fit(top * (1 + Math.abs(r.normal()) * VOLATILITY * 0.4)));
+    const low = Math.min(bottom, fit(bottom * (1 - Math.abs(r.normal()) * VOLATILITY * 0.4)));
     const volume = this.#volume(stockId, Math.abs(close / previousClose - 1));
     return { turn, open, high, low, close, volume };
   }
 
   // 화면 호가창용 잔량(주). 현재가에서 가까운 호가부터 5단계.
-  #makeBook(stockId) {
-    const size = () => Math.max(1, Math.round(baseVolume(stockId) / 1_000 * this.random.between(0.8, 3)));
+  // 상·하한가 근처에서도 양쪽에 서로 다른 호가 5개가 범위 안에 들어가게 매수 1호가를 당긴다 (mock-adapter와 같음).
+  #makeBook(stock) {
+    const size = () => Math.max(1, Math.round(baseVolume(stock.id) / 1_000 * this.random.between(0.8, 3)));
+    const askSizes = Array.from({ length: BOOK_DEPTH }, size), bidSizes = Array.from({ length: BOOK_DEPTH }, size);
+    const { lower, upper } = this.#limits(stock);
+    let minBid = lower, maxBid = upper;
+    for (let i = 1; i < BOOK_DEPTH; i += 1) minBid = tickUp(minBid);
+    for (let i = 0; i < BOOK_DEPTH; i += 1) maxBid = tickDown(maxBid);
+    let bid = clamp(this.price(stock), minBid, maxBid), ask = tickUp(bid);
     return {
-      asks: Array.from({ length: BOOK_DEPTH }, size),
-      bids: Array.from({ length: BOOK_DEPTH }, size),
+      asks: askSizes.map((amount, i) => [i ? (ask = tickUp(ask)) : ask, amount]),
+      bids: bidSizes.map((amount, i) => [i ? (bid = tickDown(bid)) : bid, amount]),
     };
   }
 
@@ -320,6 +343,8 @@ export class Market {
       previous = close;
       return candle;
     });
-    return { id, code, name, sector, dividendYield, dividendEveryTurns, holding: 0, averagePrice: 0, candles, book: this.#makeBook(id) };
+    const stock = { id, code, name, sector, dividendYield, dividendEveryTurns, holding: 0, averagePrice: 0, candles };
+    stock.book = this.#makeBook(stock);
+    return stock;
   }
 }

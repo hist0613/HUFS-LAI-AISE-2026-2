@@ -1,7 +1,7 @@
 """같은 시드로 반복 비행해 원본 JSONL, 요약 CSV와 Markdown 표를 저장한다.
 
 예: python -m drone_rl.evaluate rule --episodes 50 --seconds 60
-현재 run.py의 none/rule/laya와 단일 코스를 사용한다. 시간 평균은 성공한 비행만 센다.
+judge.py의 DECIDERS에 등록된 판단과 단일 코스를 사용한다. 시간 평균은 성공한 비행만 센다.
 """
 
 import argparse
@@ -14,6 +14,7 @@ from pathlib import Path
 import platform
 import sys
 
+from drone_rl.judge import DECIDERS, load_decider
 from drone_rl.run import run_episode
 
 
@@ -47,7 +48,7 @@ def _table(summaries):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("decisions", nargs="+", choices=["none", "rule", "laya"])
+    parser.add_argument("decisions", nargs="+", choices=DECIDERS)
     parser.add_argument("--episodes", type=int, default=50, help="판단 방식당 비행 수")
     parser.add_argument("--seed-start", type=int, default=0, help="연속 시드의 시작값; 개발 점검은 1000 이상 사용")
     parser.add_argument("--seconds", type=float, default=60.0, help="비행당 제한시간(초)")
@@ -76,10 +77,17 @@ def main():
     rows = []
     with (output / "episodes.jsonl").open("w", encoding="utf-8") as raw:
         for decide in args.decisions:
+            try:
+                choose = load_decider(decide)  # 같은 모델을 모든 시드에서 재사용한다.
+            except (Exception, KeyboardInterrupt) as error:
+                row = {"decide": decide, "stage": "load", "error": f"{type(error).__name__}: {error}"}
+                raw.write(json.dumps(row, ensure_ascii=False) + "\n")
+                raw.flush()
+                raise
             for seed in range(args.seed_start, args.seed_start + args.episodes):
                 row = {"decide": decide, "seed": seed}
                 try:
-                    row["result"] = run_episode(seed=seed, decide=decide, seconds=args.seconds)
+                    row["result"] = run_episode(seed=seed, decide=choose, seconds=args.seconds)
                 except (Exception, KeyboardInterrupt) as error:
                     row["error"] = f"{type(error).__name__}: {error}"
                     raise  # 모델 부재나 실행 오류를 비행 실패로 집계하지 않는다.

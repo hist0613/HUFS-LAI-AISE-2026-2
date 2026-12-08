@@ -47,7 +47,7 @@ test("지급 턴이 끝날 때의 보유량 기준: 그 턴의 지정가 체결�
   for (const [side, offset, move, quantity] of [
     ["buy", -1_000, -10, 4], // 10턴에 2주 더 체결 → 4주
     ["sell", 1_000, 10, null], // 10턴에 2주 모두 매도 체결 → 배당 없음
-    ["sell", 50_000, 0, 2], // 체결되지 않은 매도 대기 → 2주 그대로 지급
+    ["sell", 10_000, 0, 2], // 체결되지 않은 매도 대기 → 2주 그대로 지급
   ]) {
     const market = new Market({ seed: 2026 });
     buy(market);

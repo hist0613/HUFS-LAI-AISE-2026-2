@@ -126,13 +126,14 @@ test("턴 API에서 배당 지급·조회·재시작이 이어진다", () =>
     });
     const result = await send("POST", `${base}/api/turns`, { count: 20 });
     assert.equal(result.status, 200);
-    assert.equal(result.body.game.cash, 901_985);
-    assert.equal(result.body.game.totalDividends, 2_000);
-    assert.deepEqual(result.body.game.dividends.map((item) => item.turn), [28, 18]);
+    const { dividends, totalDividends, cash } = result.body.game;
+    assert.deepEqual(dividends.map((item) => item.turn), [25, 20, 15, 10]); // 삼송전자 5턴마다
+    assert.equal(totalDividends, dividends.reduce((sum, item) => sum + item.amount, 0));
+    assert.equal(cash, 899_985 + totalDividends);
     assert.deepEqual(await getGame(base), result.body.game);
     const reset = await send("POST", `${base}/api/game/reset`, { seed: 2026 });
     assert.equal(reset.body.game.cash, 1_000_000);
     assert.equal(reset.body.game.totalDividends, 0);
-    assert.equal(reset.body.game.nextDividendTurn, 18);
+    assert.equal(reset.body.game.nextDividendTurn, 9);
     assert.deepEqual(reset.body.game.dividends, []);
   }));

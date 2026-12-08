@@ -42,7 +42,8 @@ function toEvents(game, stockOf) {
   const news = game.news.map((item) => ({
     id: `news-${item.id}`, turn: item.turn, category: "company",
     stockId: item.stockId, stockName: stockOf(item.stockId)?.name ?? null, sector: stockOf(item.stockId)?.sector ?? null,
-    headline: item.headline, summary: "", changePercent: item.changePercent, sentiment: sentiment(item.changePercent),
+    headline: item.headline, summary: item.summary ?? "", source: item.source ?? "manual",
+    changePercent: item.changePercent, sentiment: sentiment(item.changePercent),
   }));
   const dividends = game.dividends.map((item) => ({
     id: `dividend-${item.turn}-${item.stockId}`, turn: item.turn, category: "dividend",

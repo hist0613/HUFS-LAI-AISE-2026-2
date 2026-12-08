@@ -76,8 +76,7 @@ def _print_llm_request_preview(request: LLMRequest) -> None:
     print("전송 파일 목록:")
     for file in request["files"]:
         rel_path = _sanitize_text(file["rel_path"])
-        mtime = _sanitize_text(file["mtime"])
-        print(f"- {file['file_id']}: {rel_path} ({file['size_bytes']} bytes, {mtime})")
+        print(f"- {file['file_id']}: {rel_path} ({file['size_bytes']} bytes, {file['mtime']})")
     if request["output_dirs"]:
         dirs_text = ", ".join(_sanitize_text(d) for d in request["output_dirs"])
         print(f"기존 결과 하위 폴더: {dirs_text}")
@@ -122,7 +121,7 @@ def confirm_llm_request(request: LLMRequest) -> bool:
             remaining = _MAX_CONFIRM_RETRIES - attempt
             print(f"y/yes 또는 n/no로 입력해주세요. (남은 재시도: {remaining}회)")
 
-    print("잘못된 입력이 3회 초과되어 LLM 전송을 거절합니다.")
+    print(f"잘못된 입력이 {_MAX_CONFIRM_RETRIES}회 초과되어 LLM 전송을 거절합니다.")
     return False
 
 

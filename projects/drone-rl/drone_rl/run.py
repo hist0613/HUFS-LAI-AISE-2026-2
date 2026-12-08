@@ -5,10 +5,9 @@ from contextlib import nullcontext
 
 import numpy as np
 
-from drone_rl.judge import judge
+from drone_rl.judge import DECIDERS, load_decider
 from drone_rl.pilot import Pilot
 from drone_rl.recording import record, save_mp4
-from drone_rl.rule import rule
 from drone_rl.sensors import observe
 from drone_rl.sim import COURSE_FINISH_X, Sim
 
@@ -18,17 +17,12 @@ ROAD_HALF_M = 4.0  # 차가 지나간 길에서 옆으로 이보다 멀어지면
 
 
 def run_episode(seed, decide, seconds, video=None):
-    """decide("none", "rule", "laya")로 드론을 날리고 결과를 돌려준다."""
-    if decide not in ("none", "rule", "laya"):
-        raise ValueError(f"decide는 none, rule, laya 중 하나여야 한다: {decide!r}")
+    """decide로 드론을 날리고 결과를 돌려준다. decide는 판단 이름(DECIDERS)이나 load_decider가 만든 함수다."""
+    choose = decide if callable(decide) else load_decider(decide)
     sim = Sim(seed, randomize_obstacles=True)  # 시드마다 장애물 순서와 위치도 달라진다
     pilot = Pilot(sim.model)
-    if decide == "laya":
-        import laya  # torch까지 불러와서 느리니 Laya를 쓸 때만 불러온다
-        model = laya.load("convaiinnovations/laya", subfolder="multilingual")
     max_x = clean_x = float(sim.drone_state["pos"][0])  # 가장 멀리 간 곳, 부딪히거나 길을 벗어나기 전까지 간 곳
-    mv = "hold_course"  # 판단 없음이면 끝까지 이 행동으로 난다
-    answer = {}  # 가장 최근 판단 결과. 영상에 함께 보여 준다
+    mv, probs = "hold_course", {}  # 가장 최근에 고른 행동과 행동별 확률
     next_sense_s = next_decide_s = 0.0
     road_x, road_y = [], []  # 판단할 때마다 적은 차의 위치. 이 점들을 이은 것이 길이다
     off_road_m = 0.0  # 길에서 옆으로 가장 멀리 벗어난 거리
@@ -42,18 +36,14 @@ def run_episode(seed, decide, seconds, video=None):
                 obs = observe(sim)
                 next_sense_s += 1 / SENSORS_PER_S
             if sim.t >= next_decide_s:
-                if decide == "rule":
-                    mv, risk, lost = rule(obs)
-                    answer = {"maneuver": mv, "risk": risk, "target_truly_lost": lost}
-                elif decide == "laya":
-                    answer = judge(obs, model)
-                    mv = answer["maneuver"]
+                mv, probs = choose(obs, mv)
                 next_decide_s += 1 / DECISIONS_PER_S
                 car = sim.data.body("target").xpos
                 road_x.append(car[0])
                 road_y.append(car[1])
             if video:
-                frame = capture(decision=answer, applied=mv, observation=obs, source=decide)
+                frame = capture(decision={"maneuver": mv, "probabilities": probs}, applied=mv, observation=obs,
+                                source=decide if isinstance(decide, str) else None)
                 if frame is not None:  # 화면은 1초에 30장만 나오고, 그 사이에는 None이 온다
                     writer.append_data(frame)
             sim.step(pilot.act(mv, obs, sim.drone_state))
@@ -73,7 +63,7 @@ def run_episode(seed, decide, seconds, video=None):
 def main():
     parser = argparse.ArgumentParser(description="드론을 코스 출발부터 끝까지 날린다.")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--decide", choices=["none", "rule", "laya"], default="rule")
+    parser.add_argument("--decide", choices=DECIDERS, default="rule")
     parser.add_argument("--seconds", type=float, default=60.0, help="최대 비행 시간(초)")
     parser.add_argument("--video", help="비행 영상(mp4)을 저장할 경로")
     args = parser.parse_args()

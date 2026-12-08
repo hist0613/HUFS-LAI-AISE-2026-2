@@ -14,16 +14,16 @@ def test_returns_result_after_time_limit():
     assert result == {"success": False, "finished": False, "collisions": 0, "on_road": True, "time_s": 0.5}
 
 
-def test_decides_at_most_three_times_per_second(monkeypatch):
-    calls = []
+def test_decides_at_most_three_times_per_second():
+    lasts = []
 
-    def counting_rule(obs):
-        calls.append(obs)
-        return "hold_course", 0.0, False
+    def choose(obs, last):
+        lasts.append(last)
+        return "brake", {}
 
-    monkeypatch.setattr(run, "rule", counting_rule)
-    run.run_episode(seed=0, decide="rule", seconds=2)
-    assert 1 <= len(calls) <= 2 * 3
+    run.run_episode(seed=0, decide=choose, seconds=2)
+    assert 2 <= len(lasts) <= 2 * 3
+    assert lasts[:2] == ["hold_course", "brake"]  # 판단할 때마다 직전 행동을 함께 받는다
 
 
 def test_reads_sensors_thirty_times_per_second(monkeypatch):

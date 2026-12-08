@@ -41,6 +41,11 @@ test("서버 어댑터는 계약 메서드로 주문·취소·턴·재시작을 
   unsubscribe();
   adapter.nextTurn();
   assert.equal(seen.length, 5);
+  const previousClose = adapter.getState().stocks[0].candles.at(-1).close;
+  const news = adapter.applyEvent({ stockId: "samsong", headline: "예제 호재", changePercent: 2 });
+  assert.equal(news.ok, true);
+  assert.equal(adapter.getState().events[0].headline, "예제 호재");
+  assert.ok(adapter.getState().stocks[0].candles.at(-1).close > previousClose);
 });
 
 test("서버가 없으면 만들지 않고, 요청이 끊기면 상태를 유지한 채 실패를 돌려준다", () => {

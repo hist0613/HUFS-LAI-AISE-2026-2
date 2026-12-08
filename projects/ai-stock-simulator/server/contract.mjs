@@ -1,6 +1,5 @@
 // 서버 시장 상태를 화면 어댑터 계약 1.0.0 모양으로 바꾼다.
 // 계약의 기준 구현은 ui/mock-adapter.mjs다. 서버 규칙은 그대로 두고 응답 모양만 맞춘다.
-import { DIVIDEND_INTERVAL, DIVIDEND_PER_SHARE } from "./market.mjs";
 import { tickSize } from "./ticks.mjs";
 
 export const CONTRACT_VERSION = "1.0.0";
@@ -19,15 +18,13 @@ function toBook(stock) {
 }
 
 function toStock(stock) {
-  const perShare = DIVIDEND_PER_SHARE[stock.id] ?? 0;
   return {
     id: stock.id,
     code: stock.code,
     name: stock.name,
     sector: stock.sector,
-    // 서버 배당은 주당 고정 금액이라, 화면 표시용으로 현재가 대비 비율로 바꾼다.
-    dividendYield: perShare > 0 ? Math.round(perShare / stock.price * 10_000) / 10_000 : 0,
-    dividendEveryTurns: perShare > 0 ? DIVIDEND_INTERVAL : 0,
+    dividendYield: stock.dividendYield,
+    dividendEveryTurns: stock.dividendEveryTurns,
     holding: stock.holding,
     reservedHolding: stock.holding - stock.availableQuantity,
     averagePrice: stock.averagePrice,

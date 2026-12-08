@@ -21,15 +21,15 @@ load = cache(load_decider)  # 비행마다 모델을 다시 불러오지 않는�
 
 
 def note_down(teacher, driver, seed, rows):
-    """driver가 고른 행동으로 날면서 teacher의 답을 rows에 적는 판단 함수를 만든다."""
+    """driver가 고른 행동으로 날면서 teacher가 고른 행동과 답을 rows에 적는 판단 함수를 만든다."""
     rng = random.Random(seed)
     wrong = []  # 앞으로 할 엉뚱한 행동
 
     def choose(obs, last):
         mv, probs = teacher(obs, last)
         if rng.random() < KEEP:
-            rows.append({"seed": seed, "state": scene(obs, last), "questions": QUESTIONS,
-                         "gold": {"maneuver": {"probabilities": {name: round(p, 3) for name, p in probs.items()}}}})
+            rows.append((mv, {"seed": seed, "state": scene(obs, last), "questions": QUESTIONS,
+                              "gold": {"maneuver": {"probabilities": probs}}}))
         if driver is not teacher:
             mv, _ = driver(obs, last)
         if not wrong and rng.random() < WRONG:
@@ -70,9 +70,8 @@ def main():
     with Pool(3 if driver.startswith("laya") else None) as pool:  # Laya는 커서 한꺼번에 3개까지만 띄운다
         for first in count(args.first_seed, FLIGHTS):
             for rows in pool.imap(fly, [(args.teacher, driver, seed) for seed in range(first, first + FLIGHTS)]):
-                for row in rows:
-                    probs = row["gold"]["maneuver"]["probabilities"]
-                    (holds if max(probs, key=probs.get) == "hold_course" else others).append(row)
+                for mv, row in rows:
+                    (holds if mv == "hold_course" else others).append(row)
             print(f"시드 {first + FLIGHTS - 1}까지 직진 {len(holds)}개, 다른 행동 {len(others)}개", flush=True)
             if len(holds) >= hold_count and len(others) >= other_count:
                 break
@@ -81,8 +80,11 @@ def main():
     rng.shuffle(rows)
     with args.out.open("w", encoding="utf-8") as f:
         for row in rows:
+            probs = row["gold"]["maneuver"]["probabilities"]
             if args.sharpen:
-                row["gold"]["maneuver"]["probabilities"] = sharpen(row["gold"]["maneuver"]["probabilities"])
+                probs = sharpen(probs)
+            # 날카롭게 만든 뒤에 반올림해야 아주 가까운 두 행동의 순서가 남는다
+            row["gold"]["maneuver"]["probabilities"] = {name: round(p, 3) for name, p in probs.items()}
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 

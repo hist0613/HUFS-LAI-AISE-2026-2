@@ -164,6 +164,8 @@ export class Market {
       id: this.nextId.news++,
       turn: this.turn,
       headline: event.headline.trim(),
+      summary: typeof event.summary === "string" ? event.summary.trim() : "",
+      source: ["ai", "example"].includes(event.source) ? event.source : "manual", // 누가 만든 뉴스인지
       stockId: stock.id,
       changePercent: event.changePercent,
       priceBefore: before,

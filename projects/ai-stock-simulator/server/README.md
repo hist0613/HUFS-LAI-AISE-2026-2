@@ -93,12 +93,24 @@ npm test
 | DELETE | `/api/v1/orders/:id` | `cancelOrder` | `{ ok, message, state }` |
 | POST | `/api/v1/turns` | `nextTurn` | `{ ok, events, filledOrders, dividends, state }` |
 | POST | `/api/v1/reset` | `resetGame` | `{ ok, state }` |
+| POST | `/api/v1/news/generate` | (추가) | `{ ok, code: "AI"\|"EXAMPLE", message, reason, event, state }` |
 
 - 규칙 위반은 `400`(없는 주문은 `404`)과 `{ ok: false, code: "REJECTED", message, state }`이며 상태는 바뀌지 않는다.
 - `ui/http-adapter.mjs`가 이 API를 동기 요청으로 불러 계약 메서드를 제공한다. `index.html`에서
   `main.mjs`보다 먼저 `<script type="module" src="./http-adapter.mjs"></script>`로 불러오면,
   서버가 응답할 때만 등록되고 정적 서버로 열면 기존 데모 어댑터가 쓰인다.
 - 게임 규칙(종목 10개, 배당, 가격 제한폭, 최우선 호가 체결, 30턴 장마감)은 화면 데모와 같다. 위 게임 규칙 표를 본다.
+
+## AI 뉴스 (`ai-news.mjs`, Ollama)
+
+내 컴퓨터의 [Ollama](https://ollama.com) 공개 모델(기본 `qwen3:8b`, 무료)이 뉴스 제목·요약·변동률을 JSON으로 만들고 `market.applyNews`가 반영한다. 처음 한 번 `curl -fsSL https://ollama.com/install.sh | sh`, `ollama pull qwen3:8b`(약 5GB)를 실행해 두면 `npm start`만으로 쓴다.
+
+- 발행: `POST /api/v1/news/generate`(`{ stockId }` 선택)와 턴마다 `AI_NEWS_CHANCE`(기본 0.3) 확률(응답을 기다리지 않아 다음 조회에서 보임).
+- 호재·악재 방향은 서버가 반반 확률로 정해 모델에 알려 준다. 서버를 켤 때 모델을 GPU에 미리 올린다.
+- 안전장치: 변동률은 ±8%로 자르고(그 뒤 가격 제한폭 ±30% 적용), 없는 종목·빈 제목·깨진 JSON이면 쓰지 않는다.
+- Ollama가 꺼져 있거나 실패하면 `[예제]` 뉴스로 대신하고 `code: "EXAMPLE"`, `reason`으로 알려 준다.
+- 설정: `AI_NEWS=off`(끄기), `AI_NEWS_MODEL`(다른 모델), `OLLAMA_URL`(기본 `http://localhost:11434`).
+- 이벤트에는 `summary`와 `source`(`"ai"`, `"example"`, `"manual"`)가 붙는다. 테스트는 가짜 응답을 쓰므로 Ollama 없이 돈다.
 
 ## 배당 규칙
 

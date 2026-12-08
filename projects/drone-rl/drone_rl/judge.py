@@ -21,7 +21,7 @@ QUESTIONS = {
     },
 }
 MANEUVERS = tuple(QUESTIONS["maneuver"]["criteria"])
-DECIDERS = ("none", "rule", "rl", "laya", "laya-rule", "laya-rl")
+DECIDERS = ("none", "rule", "rl", "laya", "laya-rule", "laya-rl", "laya-rl-sharp")
 MODELS = Path(__file__).resolve().parent.parent / "models"  # 배운 Laya를 두는 폴더. 하나에 0.6 GB라 저장소에는 올리지 않는다
 
 

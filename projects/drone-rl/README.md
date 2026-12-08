@@ -83,6 +83,7 @@
 | `rl` | 강화학습 모델(`models/ppo-final.pt`)이 장면 요약과 직전 행동을 보고 고름 (`rl.py`) |
 | `laya` | Laya 기본 모델에 장면 요약과 직전 행동을 주고, 여섯 행동 중 무엇을 할지 물음 (`judge.py`) |
 | `laya-rule`, `laya-rl` | 같은 질문을 규칙에게 배운 Laya, 강화학습 모델에게 배운 Laya에게 함 |
+| `laya-rl-sharp` | `laya-rl`과 같지만, 강화학습 모델의 행동별 확률을 날카롭게(온도 0.1) 만든 답으로 배운 Laya에게 함 |
 
 ## 평가 지표
 
@@ -120,14 +121,14 @@ python -m pytest                                          # 테스트
 
 | 옵션 | 뜻 | 기본값 |
 |---|---|---|
-| `--decide` | `none` / `rule` / `rl` / `laya` / `laya-rule` / `laya-rl` | `rule` |
+| `--decide` | `none` / `rule` / `rl` / `laya` / `laya-rule` / `laya-rl` / `laya-rl-sharp` | `rule` |
 | `--seed` | 시드. 바꾸면 드론 출발 위치와 장애물 배치가 달라짐 | `0` |
 | `--seconds` | 최대 비행 시간(초) | `60` |
 | `--video` | 비행 영상(mp4) 저장 경로 | 저장 안 함 |
 
 비행이 끝나면 성공 여부, 완주 여부, 충돌 횟수, 길을 지켰는지(괄호 안은 길에서 가장 멀리 벗어난 거리), 걸린 시간, 가장 멀리 간 거리, 무사히 간 거리를 한 줄로 출력합니다.
 `laya`는 처음 실행할 때 Hugging Face에서 Laya 기본 모델(`convaiinnovations/laya`, `multilingual`)을 받아 옵니다.
-`laya-rule`과 `laya-rl`은 `models/laya-rule`, `models/laya-rl` 폴더에 배운 모델이 있어야 합니다. 하나에 약 0.6 GB라 저장소에는 올리지 않습니다.
+`laya-rule`, `laya-rl`, `laya-rl-sharp`는 `models/` 안의 같은 이름 폴더에 배운 모델이 있어야 합니다. 하나에 약 0.6 GB라 저장소에는 올리지 않습니다.
 
 ## 팀
 

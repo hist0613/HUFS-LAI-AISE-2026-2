@@ -15,6 +15,7 @@ FLIGHTS = 24  # 이만큼씩 날리면서 장면이 다 모일 때까지 되풀�
 KEEP = 1 / 3  # 1/3초 뒤의 장면은 거의 같아서 셋 중 하나만 적는다
 WRONG = 0.05  # 판단 20번에 한 번쯤 1초 동안 일부러 엉뚱하게 난다. 잘못 들었을 때 돌아오는 답도 있어야 한다
 SHARPEN_POWER = 10  # 온도 0.1. 연습생은 가장 높은 행동의 확률도 가운데값이 0.23이라 Laya가 차이를 배우기 어렵다
+TEACHERS = ("rule", "rl")  # 문제집의 선생님. none은 늘 직진이라 다른 행동이 모이지 않아 끝나지 않는다
 
 load = cache(load_decider)  # 비행마다 모델을 다시 불러오지 않는다
 
@@ -53,7 +54,7 @@ def fly(job):
 
 def main():
     parser = argparse.ArgumentParser(description="드론이 나는 동안 선생님의 답을 적어 문제집을 만든다.")
-    parser.add_argument("teacher", choices=DECIDERS, help="답을 적는 선생님")
+    parser.add_argument("teacher", choices=TEACHERS, help="답을 적는 선생님")
     parser.add_argument("out", type=Path, help="문제집을 저장할 파일(jsonl)")
     parser.add_argument("--driver", choices=DECIDERS, help="드론을 날리는 쪽. 안 쓰면 선생님이 직접 난다")
     parser.add_argument("--scenes", type=int, default=3000)

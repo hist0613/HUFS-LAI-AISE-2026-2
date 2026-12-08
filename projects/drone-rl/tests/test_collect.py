@@ -5,6 +5,8 @@ import sys
 from collections import Counter
 from multiprocessing.pool import ThreadPool
 
+import pytest
+
 from drone_rl import collect
 from drone_rl.judge import certain
 from drone_rl.sensors import observe
@@ -35,6 +37,19 @@ def test_a_third_of_the_problems_hold_course(monkeypatch, tmp_path):
     collect.main()
     answers = [json.loads(line)["gold"]["maneuver"]["probabilities"] for line in out.read_text("utf-8").splitlines()]
     assert Counter(max(probs, key=probs.get) for probs in answers) == {"hold_course": 10, "climb": 20}
+
+
+@pytest.mark.parametrize("teacher", ["none", "laya"])
+def test_only_rule_and_rl_can_teach(monkeypatch, tmp_path, teacher):
+    def fly(job):
+        raise AssertionError("날리기 전에 거부해야 한다")
+
+    monkeypatch.setattr(collect, "Pool", ThreadPool)
+    monkeypatch.setattr(collect, "fly", fly)
+    monkeypatch.setattr(sys, "argv", ["collect", teacher, str(tmp_path / "data" / "out.jsonl")])
+    with pytest.raises(SystemExit):
+        collect.main()
+    assert not (tmp_path / "data").exists()
 
 
 def test_sharpen_keeps_the_order_of_moves():

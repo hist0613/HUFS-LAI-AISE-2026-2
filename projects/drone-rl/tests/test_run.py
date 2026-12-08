@@ -40,6 +40,12 @@ def test_reads_sensors_thirty_times_per_second(monkeypatch):
     assert len(read_at) == 30
 
 
+def test_stops_at_the_first_hit_when_asked():
+    result = run.run_episode(seed=0, decide="none", seconds=60, stop_at_hit=True)
+    assert result["collisions"] == 1  # 판단 없이 곧장 날면 첫 장애물에 부딪힌다
+    assert result["time_s"] < 60
+
+
 @pytest.mark.parametrize("x, y, hits, finished, on_road, success", [
     (COURSE_FINISH_X - 1, 0.0, 0, False, True, False),  # 완주선까지 1 m 남았다
     (COURSE_FINISH_X - 0.05, 3.0, 0, True, True, True),  # 3 m쯤 비켜서 완주선을 넘는 것은 괜찮다

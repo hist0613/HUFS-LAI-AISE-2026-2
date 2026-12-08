@@ -45,6 +45,7 @@
 | 판단 | `rule.py`, `judge.py` | 장면 요약을 보고 행동 6개 중 하나를 고름 | 1초에 최대 3번 |
 | 조종 | `pilot.py` | 행동 → 목표 속도 → 자세를 잡으며 모터 4개 추력 결정 | 2 ms마다 |
 | 실행 | `run.py` | 위 셋을 이어 출발부터 끝까지 날리고 결과를 셈 | |
+| 문제집 | `collect.py` | 드론이 나는 동안 장면마다 선생님의 답을 적어, Laya가 배울 문제집을 만듦 | 1초에 한 장면쯤 |
 | 영상 | `recording.py` | 비행 화면 옆에 장면 요약과 판단을 함께 그려 mp4로 저장 (`--video`) | 1초에 30장 |
 
 ## 코스
@@ -116,6 +117,8 @@ X2 모델 파일은 저장소에 넣지 않았습니다. 처음 실행할 때 `r
 ```bash
 python -m drone_rl.run --decide rule                      # 규칙으로 비행
 python -m drone_rl.run --decide laya --video flight.mp4   # Laya로 비행하고 영상 저장
+python -m drone_rl.collect rule data/rule.jsonl           # 규칙이 답을 적은 문제집 만들기 (3,000장면)
+python -m drone_rl.collect rl data/rl_sharp.jsonl --sharpen  # 연습생의 확률을 날카롭게 만든 문제집
 python -m pytest                                          # 테스트
 ```
 

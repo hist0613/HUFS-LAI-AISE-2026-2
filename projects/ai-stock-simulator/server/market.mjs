@@ -1,4 +1,5 @@
 import { createGame, applyEvent } from "../market/engine.mjs";
+import { LISTINGS } from "./listings.mjs";
 import { TRADING_COSTS, calculateTradingCost } from "./trading-costs.mjs";
 import { createRandom } from "./random.mjs";
 import { roundToTick, isOnTick, priceLimits, tickDown, tickUp } from "./ticks.mjs";
@@ -9,13 +10,8 @@ const MAX_CANDLES = 200; // 종목별로 보관할 최대 턴 수
 const MAX_LOG = 50; // 뉴스·체결 내역 보관 개수
 const VOLATILITY = 0.012; // 턴마다 가격이 움직이는 정도 (표준편차 1.2%)
 const MAX_DRIFT = 0.08; // 뉴스 없는 한 턴의 최대 변동 ±8%
-export const PRICE_LIMIT_RATIO = 0.3; // 이전 턴 종가 기준 ±30%
 const BOOK_DEPTH = 5; // 호가 단계 수
-const BASE_VOLUME = { samsong: 1_500_000, hanbit: 500_000 };
-const DEFAULT_BASE_VOLUME = 300_000;
-// 팀 리뷰용 배당 규칙. 시작 이후 10턴마다 삼송전자 주당 500원.
-export const DIVIDEND_INTERVAL = 10;
-export const DIVIDEND_PER_SHARE = Object.freeze({ samsong: 500 });
+export const PRICE_LIMIT_RATIO = 0.3; // 가격 제한폭: 이전 턴 종가 ±30% (화면 데모와 같음)
 
 // 게임 규칙 위반(현금 부족 등). status는 HTTP 응답 코드로 쓴다.
 export class GameError extends Error {
@@ -26,7 +22,7 @@ export class GameError extends Error {
   }
 }
 
-const baseVolume = (stockId) => BASE_VOLUME[stockId] ?? DEFAULT_BASE_VOLUME;
+const baseVolume = (stockId) => LISTINGS.find((listing) => listing.id === stockId)?.volume ?? 300_000;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -41,7 +37,7 @@ export class Market {
     if (!Number.isSafeInteger(seed) || seed < 0) {
       throw new GameError("seed는 0 이상의 정수여야 합니다.");
     }
-    const base = createGame();
+    const base = createGame(); // 시작 현금은 엔진 기본값을 따른다
     this.seed = seed;
     this.random = createRandom(seed);
     this.turn = HISTORY_TURNS;
@@ -49,13 +45,12 @@ export class Market {
     this.cash = base.cash;
     this.totalFees = 0;
     this.realizedPnl = 0; // 매도로 확정된 손익 누적 (비용 차감 전)
-    this.stocks = base.stocks.map((stock) => this.#createStock(stock));
+    this.stocks = LISTINGS.map((listing) => this.#createStock(listing));
     this.orders = []; // 체결을 기다리는 지정가 주문
     this.trades = []; // 체결 내역 (최신이 앞)
     this.news = []; // 반영된 뉴스 (최신이 앞)
     this.dividends = [];
     this.totalDividends = 0;
-    this.lastDividendTurn = HISTORY_TURNS;
     this.nextId = { order: 1, trade: 1, news: 1 };
   }
 
@@ -82,7 +77,11 @@ export class Market {
   snapshot() {
     const stocks = this.stocks.map((stock) => ({
       id: stock.id,
+      code: stock.code,
       name: stock.name,
+      sector: stock.sector,
+      dividendYield: stock.dividendYield,
+      dividendEveryTurns: stock.dividendEveryTurns,
       price: this.price(stock),
       previousClose: stock.candles.at(-2).close,
       holding: stock.holding,
@@ -110,8 +109,9 @@ export class Market {
       news: this.news,
       dividends: this.dividends,
       totalDividends: this.totalDividends,
-      nextDividendTurn: HISTORY_TURNS
-        + (Math.floor((this.turn - HISTORY_TURNS) / DIVIDEND_INTERVAL) + 1) * DIVIDEND_INTERVAL,
+      // 어느 종목이든 다음으로 배당을 주는 턴
+      nextDividendTurn: Math.min(...this.stocks.map(({ dividendEveryTurns: every }) =>
+        (Math.floor(this.turn / every) + 1) * every)),
     });
   }
 
@@ -119,7 +119,6 @@ export class Market {
 
   // 턴을 하나 넘긴다. 모든 종목에 새 캔들이 생기고 지정가 주문 체결을 확인한다.
   advanceTurn() {
-    this.#payDividends(this.turn + 1);
     this.turn += 1;
     for (const stock of this.stocks) {
       const previous = this.price(stock);
@@ -130,6 +129,7 @@ export class Market {
       stock.book = this.#makeBook(stock);
       this.#matchOrders(stock, candle.low, candle.high);
     }
+    this.#payDividends(this.turn);
   }
 
   // 뉴스를 지금 턴에 바로 반영한다. 가격 계산과 검사는 market/engine.mjs를 그대로 쓴다.
@@ -220,13 +220,13 @@ export class Market {
 
   // ── 내부 계산 ──
 
-  // 지급 턴 시작 시 실제 보유량 기준. 해당 턴의 지정가 체결보다 먼저 확정한다.
+  // 지급 턴이 끝날 때의 보유량 기준 (그 턴의 지정가 체결 포함). 화면 데모와 같은 규칙이다.
   #payDividends(turn) {
-    if (turn <= this.lastDividendTurn || (turn - HISTORY_TURNS) % DIVIDEND_INTERVAL !== 0) return;
     const payments = [];
     for (const stock of this.stocks) {
-      const perShare = DIVIDEND_PER_SHARE[stock.id] ?? 0;
-      if (perShare === 0 || stock.holding === 0) continue;
+      if (stock.holding === 0 || turn % stock.dividendEveryTurns !== 0) continue;
+      const perShare = Math.round(this.price(stock) * stock.dividendYield);
+      if (perShare === 0) continue;
       const amount = stock.holding * perShare;
       if (!Number.isSafeInteger(amount)) throw new GameError("배당금이 안전한 정수 범위를 벗어났습니다.");
       payments.push({ turn, stockId: stock.id, quantity: stock.holding, perShare, amount });
@@ -239,7 +239,6 @@ export class Market {
     this.totalDividends += total;
     this.dividends.unshift(...payments);
     this.dividends.length = Math.min(this.dividends.length, MAX_LOG);
-    this.lastDividendTurn = turn;
   }
 
   #execute(stock, order, price) {
@@ -334,7 +333,7 @@ export class Market {
   }
 
   // 현재가에서 거꾸로 거슬러 올라가며 지난 턴 기록을 만든다. 마지막 종가 = 엔진 초기 가격.
-  #createStock({ id, name, price }) {
+  #createStock({ id, code, name, sector, price, dividendYield, dividendEveryTurns }) {
     const closes = [roundToTick(price)];
     for (let i = 1; i < HISTORY_TURNS; i += 1) {
       closes.unshift(roundToTick(closes[0] / (1 + this.#drift())));
@@ -345,7 +344,7 @@ export class Market {
       previous = close;
       return candle;
     });
-    const stock = { id, name, holding: 0, averagePrice: 0, candles };
+    const stock = { id, code, name, sector, dividendYield, dividendEveryTurns, holding: 0, averagePrice: 0, candles };
     stock.book = this.#makeBook(stock);
     return stock;
   }

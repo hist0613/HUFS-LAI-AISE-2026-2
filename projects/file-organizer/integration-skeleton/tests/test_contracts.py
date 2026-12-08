@@ -159,9 +159,6 @@ class ContractTests(unittest.TestCase):
         for function, args in (
             (scanner.scan_files, ("C:/Source",)),
             (classifier.classify_rules, (plan["files"], [])),
-            (executor.execute_plan, (plan, "C:/Output/job.jsonl")),
-            (executor.resume_job, (plan, "C:/Output/job.jsonl")),
-            (executor.rollback_job, ("C:/Output/job.jsonl",)),
         ):
             with self.subTest(function=function.__name__):
                 with self.assertRaises(NotImplementedError):

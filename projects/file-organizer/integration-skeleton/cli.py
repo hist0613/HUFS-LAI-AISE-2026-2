@@ -33,3 +33,22 @@ def run_cli(source_root: str, output_root: str) -> None:
     계획 저장/불러오기, 기록 기반 재개/되돌리기도 같은 핵심 함수를 호출한다.
     """
     raise NotImplementedError("TODO: CLI 전체 흐름 연결")
+
+
+def run_plan(path: str, journal_path: str) -> None:
+    """기존 분류기 없이 Plan JSON의 제안 목록을 미리보고 한 번 승인한다."""
+    import json
+    from pathlib import Path
+    import executor
+
+    plan = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+    def confirm(preview: str) -> bool:
+        print(f"원본: {plan['source_root']}\n결과: {plan['output_root']}")
+        print(f"미리보기 폴더: {preview}")
+        if plan["items"][0]["action"] == "move":
+            print(executor.MOVE_WARNING)
+        return input(f"위 계획 {len(plan['items'])}건 전체를 실행할까요? [y/N] ").strip().lower() == "y"
+
+    entries = executor.review_and_execute(plan, journal_path, confirm)
+    print(f"{len(entries)}건 완료. 기록: {journal_path}" if entries else "실행한 항목이 없습니다.")

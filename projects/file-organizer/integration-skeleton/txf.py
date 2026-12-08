@@ -72,15 +72,20 @@ def identity(handle: Any) -> list[int]:
     return [info[4], info[8], info[9]]  # volume serial, file index high/low
 
 
-def pin_dirs(path: Path, tx: Any, locks: ExitStack, *, create_under: Path | None = None,
-             created: dict[str, list[int]] | None = None) -> None:
+def pin_dirs(
+    path: Path,
+    tx: Any,
+    locks: ExitStack,
+    *,
+    create_under: Path | None = None,
+    created: dict[str, list[int]] | None = None,
+) -> None:
     """각 부모를 링크 자체로 열고 이름 변경을 막은 채 다음 구성요소를 연다."""
     for directory in (*reversed(path.parents), path):
         try:
             handle = open_handle(directory, tx, rights.FILE_READ_ATTRIBUTES, fs.FILE_SHARE_READ | fs.FILE_SHARE_WRITE)
         except pywintypes.error as exc:
-            if (exc.winerror not in (2, 3) or create_under is None
-                    or not directory.is_relative_to(create_under)):
+            if exc.winerror not in (2, 3) or create_under is None or not directory.is_relative_to(create_under):
                 raise
             fs.CreateDirectoryExW(None, str(directory), Transaction=tx)
             handle = open_handle(directory, tx, rights.FILE_READ_ATTRIBUTES, fs.FILE_SHARE_READ | fs.FILE_SHARE_WRITE)

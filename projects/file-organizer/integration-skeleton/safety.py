@@ -15,11 +15,14 @@ def relative_parts(value: str) -> list[str]:
         raise ValueError(f"잘못된 상대 경로: {value!r}")
     parts = value.split("/")
     for part in parts:
-        reserved = (ntpath.isreserved(part) if hasattr(ntpath, "isreserved")
-                    else PureWindowsPath(part).is_reserved())
-        if (not part or part in (".", "..") or part.endswith((" ", "."))
-                or reserved
-                or any(ord(c) < 32 or c in '<>:"|?*' for c in part)):
+        reserved = ntpath.isreserved(part) if hasattr(ntpath, "isreserved") else PureWindowsPath(part).is_reserved()
+        if (
+            not part
+            or part in (".", "..")
+            or part.endswith((" ", "."))
+            or reserved
+            or any(ord(c) < 32 or c in '<>:"|?*' for c in part)
+        ):
             raise ValueError(f"잘못된 상대 경로: {value!r}")
     return parts
 
@@ -70,9 +73,16 @@ def _validate_plan(plan: Plan) -> None:
         path = PureWindowsPath(*relative_parts(file["rel_path"]))
         _validate_dirs((source / path).parent)
         fid = file["file_id"]
-        if (not isinstance(fid, str) or not fid or fid in files or path in paths
-                or file["selected"] is not True or type(file["size_bytes"]) is not int
-                or file["size_bytes"] < 0 or not isinstance(file["mtime"], str)):
+        if (
+            not isinstance(fid, str)
+            or not fid
+            or fid in files
+            or path in paths
+            or file["selected"] is not True
+            or type(file["size_bytes"]) is not int
+            or file["size_bytes"] < 0
+            or not isinstance(file["mtime"], str)
+        ):
             raise ValueError("원본 파일 ID, 선택 여부 또는 경로가 잘못되었습니다.")
         files.add(fid)
         paths.add(path)
@@ -81,8 +91,15 @@ def _validate_plan(plan: Plan) -> None:
         pid, fid = item["plan_id"], item["file_id"]
         target = output.joinpath(*relative_parts(item["target_rel_path"]))
         _validate_dirs(target.parent)
-        if (not isinstance(pid, str) or not pid or pid in ids or fid not in files or fid in planned
-                or type(item["approved"]) is not bool or item["action"] not in ("symlink", "move")):
+        if (
+            not isinstance(pid, str)
+            or not pid
+            or pid in ids
+            or fid not in files
+            or fid in planned
+            or type(item["approved"]) is not bool
+            or item["action"] not in ("symlink", "move")
+        ):
             raise ValueError("잘못된 계획 항목 또는 중복 ID입니다.")
         ids.add(pid)
         planned.add(fid)

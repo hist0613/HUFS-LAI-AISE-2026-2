@@ -33,10 +33,14 @@ class WindowsTxF(unittest.TestCase):
             path = self.src / name
             path.write_text(name)
             mtime = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
-            self.plan["files"].append(dict(file_id=name, name=name, ext="", selected=True,
-                                           rel_path=name, size_bytes=1, mtime=mtime))
-            self.plan["items"].append(dict(plan_id=str(i), file_id=name, action="move",
-                                           approved=True, target_rel_path="sub/" + name, reason=""))
+            self.plan["files"].append(
+                dict(file_id=name, name=name, ext="", selected=True, rel_path=name, size_bytes=1, mtime=mtime)
+            )
+            self.plan["items"].append(
+                dict(
+                    plan_id=str(i), file_id=name, action="move", approved=True, target_rel_path="sub/" + name, reason=""
+                )
+            )
 
     def execute(self):
         return executor.execute_plan(self.plan, self.log, move_confirmed=True)
@@ -112,6 +116,7 @@ class WindowsTxF(unittest.TestCase):
     def test_preview_reject_then_approve(self):
         self.need_symlink()
         visited = []
+
         def confirm(path):
             preview = Path(path)
             visited.append(preview)
@@ -119,6 +124,7 @@ class WindowsTxF(unittest.TestCase):
             self.assertEqual((preview / "sub/a").read_text(), "a")
             self.assertTrue((self.src / "a").exists())
             return len(visited) == 2
+
         self.assertEqual(executor.review_and_execute(self.plan, self.log, confirm), [])
         self.assertFalse(visited[0].exists())
         self.assertFalse(Path(self.log).exists())
@@ -151,9 +157,11 @@ class WindowsTxF(unittest.TestCase):
 
     def test_modified_preview_source_never_moved(self):
         self.need_symlink()
+
         def confirm(path):
             (self.src / "b").write_text("changed")
             return True
+
         with self.assertRaises(ValueError):
             executor.review_and_execute(self.plan, self.log, confirm)
         self.assertTrue((self.src / "a").exists())
@@ -163,11 +171,13 @@ class WindowsTxF(unittest.TestCase):
     def test_preview_preserves_unrelated_files(self):
         self.need_symlink()
         visited = []
+
         def confirm(path):
             preview = Path(path)
             visited.append(preview)
             (preview / "keep").write_text("external")
             return False
+
         self.assertEqual(executor.review_and_execute(self.plan, self.log, confirm), [])
         self.assertEqual((visited[0] / "keep").read_text(), "external")
         self.assertFalse((visited[0] / "sub").exists())
@@ -190,8 +200,7 @@ def interrupt(src, dst, tx):
 executor._move = interrupt
 executor.execute_plan(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2], move_confirmed=True)
 """
-        child = subprocess.run([sys.executable, "-c", script, str(args), self.log],
-                               cwd=Path(executor.__file__).parent)
+        child = subprocess.run([sys.executable, "-c", script, str(args), self.log], cwd=Path(executor.__file__).parent)
         self.assertEqual(child.returncode, 23)
         self.assertTrue((self.src / "a").exists())
         self.assertFalse(self.out.exists())
@@ -207,8 +216,9 @@ executor.execute_plan(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2], mo
         document = self.base / "plan.json"
         document.write_text(json.dumps(self.plan), encoding="utf-8")
         cmd = [sys.executable, "-X", "utf8", str(Path(executor.__file__).with_name("main.py"))]
-        result = subprocess.run([*cmd, "--plan", str(document), "--journal", self.log],
-                                input="y\n", encoding="utf-8", capture_output=True)
+        result = subprocess.run(
+            [*cmd, "--plan", str(document), "--journal", self.log], input="y\n", encoding="utf-8", capture_output=True
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.src / "a").exists())
         result = subprocess.run([*cmd, "--undo", self.log], encoding="utf-8", capture_output=True)
@@ -221,8 +231,11 @@ executor.execute_plan(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2], mo
         self.out.mkdir()
         external = self.base / "other"
         external.mkdir()
-        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(self.out / "sub"),
-                        str(external)], check=True, capture_output=True)
+        subprocess.run(
+            ["cmd.exe", "/d", "/c", "mklink", "/J", str(self.out / "sub"), str(external)],
+            check=True,
+            capture_output=True,
+        )
         with self.assertRaises(ValueError):
             self.execute()
         self.assertEqual(list(external.iterdir()), [])

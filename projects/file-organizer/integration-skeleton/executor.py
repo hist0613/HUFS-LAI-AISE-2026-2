@@ -30,16 +30,23 @@ def _items(plan: Plan) -> Iterator[tuple[PlanItem, ScannedFile, Path, Path]]:
     for item in plan["items"]:
         if item["approved"]:
             file = files[item["file_id"]]
-            yield (item, file, Path(plan["source_root"]) / file["rel_path"],
-                   Path(plan["output_root"]) / item["target_rel_path"])
+            yield (
+                item,
+                file,
+                Path(plan["source_root"]) / file["rel_path"],
+                Path(plan["output_root"]) / item["target_rel_path"],
+            )
 
 
 def _journal_path(plan: Plan, value: str) -> Path:
     path = safety.local_path(value)
     output = Path(plan["output_root"])
     resolved = path.resolve()
-    if (resolved.is_relative_to(Path(plan["source_root"]).resolve()) or output.is_relative_to(path)
-            or path.anchor.lower() != output.anchor.lower()):
+    if (
+        resolved.is_relative_to(Path(plan["source_root"]).resolve())
+        or output.is_relative_to(path)
+        or path.anchor.lower() != output.anchor.lower()
+    ):
         raise ValueError("기록은 결과와 같은 드라이브의 원본 밖 경로여야 합니다.")
     for _, _, _, dst in _items(plan):
         target = dst.resolve()
@@ -75,11 +82,18 @@ def _move(src: Path, dst: Path, tx: Any) -> None:
     txf.fs.MoveFileWithProgress(str(src), str(dst), Flags=0, Transaction=tx)
 
 
-def _apply(plan: Plan, path: Path, *, preview: bool = False,
-           expected: dict | None = None) -> dict:
+def _apply(plan: Plan, path: Path, *, preview: bool = False, expected: dict | None = None) -> dict:
     output = Path(plan["output_root"])
-    job = dict(version=1, job_id=uuid4().hex, source_root=plan["source_root"],
-               output_root=str(path if preview else output), entries=[], objects={}, folders={}, undone=None)
+    job = dict(
+        version=1,
+        job_id=uuid4().hex,
+        source_root=plan["source_root"],
+        output_root=str(path if preview else output),
+        entries=[],
+        objects={},
+        folders={},
+        undone=None,
+    )
     sources = {}
     with txf.transaction() as tx, ExitStack() as locks:
         txf.pin_dirs(path.parent, tx, locks)
@@ -98,8 +112,7 @@ def _apply(plan: Plan, path: Path, *, preview: bool = False,
                     # 최종 위치의 가장 가까운 기존 부모에서 파일/하위 폴더 생성 권한을 확인한다.
                     ancestor = next(parent for parent in final.parents if os.path.lexists(parent))
                     txf.pin_dirs(ancestor, tx, parents)
-                    access = (txf.rights.FILE_ADD_FILE if ancestor == final.parent
-                              else txf.rights.FILE_ADD_SUBDIRECTORY)
+                    access = txf.rights.FILE_ADD_FILE if ancestor == final.parent else txf.rights.FILE_ADD_SUBDIRECTORY
                     with closing(txf.open_handle(ancestor, tx, access, 7)):
                         if os.path.lexists(final):
                             raise ValueError(f"이미 사용 중인 목적지입니다: {final}")
@@ -118,10 +131,21 @@ def _apply(plan: Plan, path: Path, *, preview: bool = False,
                         _move(src, dst, tx)
                         job["objects"][pid] = stamp
             job["folders"].update(made)
-            job["entries"].append(dict(job_id=job["job_id"], seq_no=index, plan_id=pid,
-                file_id=item["file_id"], src_abs_path=str(src), dst_abs_path=str(dst),
-                action="symlink" if preview else item["action"], status="COMMITTED",
-                timestamp=_now(), created_dirs=list(made), message=""))
+            job["entries"].append(
+                dict(
+                    job_id=job["job_id"],
+                    seq_no=index,
+                    plan_id=pid,
+                    file_id=item["file_id"],
+                    src_abs_path=str(src),
+                    dst_abs_path=str(dst),
+                    action="symlink" if preview else item["action"],
+                    status="COMMITTED",
+                    timestamp=_now(),
+                    created_dirs=list(made),
+                    message="",
+                )
+            )
         if not preview:
             journal.store(record, job)
     if preview:
@@ -152,11 +176,27 @@ def _inverse_plan(job: dict) -> Plan:
     for entry in reversed(job["entries"]):
         src, dst = Path(entry["dst_abs_path"]), Path(entry["src_abs_path"])
         size, mtime_ns = job["objects"][entry["plan_id"]][-2:]
-        plan["files"].append(dict(file_id=entry["file_id"], rel_path=src.relative_to(source).as_posix(),
-            name=src.name, ext=src.suffix.lower(), selected=True, size_bytes=size,
-            mtime=datetime.fromtimestamp(mtime_ns / 1_000_000_000, timezone.utc).isoformat()))
-        plan["items"].append(dict(plan_id=entry["plan_id"], file_id=entry["file_id"], action="move",
-            target_rel_path=dst.relative_to(output).as_posix(), approved=True, reason="원복"))
+        plan["files"].append(
+            dict(
+                file_id=entry["file_id"],
+                rel_path=src.relative_to(source).as_posix(),
+                name=src.name,
+                ext=src.suffix.lower(),
+                selected=True,
+                size_bytes=size,
+                mtime=datetime.fromtimestamp(mtime_ns / 1_000_000_000, timezone.utc).isoformat(),
+            )
+        )
+        plan["items"].append(
+            dict(
+                plan_id=entry["plan_id"],
+                file_id=entry["file_id"],
+                action="move",
+                target_rel_path=dst.relative_to(output).as_posix(),
+                approved=True,
+                reason="원복",
+            )
+        )
     return plan
 
 
@@ -229,8 +269,9 @@ def resume_job(plan: Plan, journal_path: str, *, move_confirmed: bool = False) -
     if not os.path.lexists(path):
         return execute_plan(plan, journal_path, move_confirmed=move_confirmed)
     entries = [e for e in journal.read_entries(str(path)) if e["status"] == "COMMITTED"]
-    actual = [(e["plan_id"], e["file_id"], e["action"], Path(e["src_abs_path"]), Path(e["dst_abs_path"]))
-              for e in entries]
+    actual = [
+        (e["plan_id"], e["file_id"], e["action"], Path(e["src_abs_path"]), Path(e["dst_abs_path"])) for e in entries
+    ]
     proposed = [(i["plan_id"], i["file_id"], i["action"], s, d) for i, _, s, d in _items(plan)]
     if actual != proposed:
         raise ValueError("기존 기록과 승인된 계획이 다릅니다.")

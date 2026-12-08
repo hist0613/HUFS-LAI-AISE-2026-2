@@ -15,23 +15,38 @@ def _validate(job: dict, path: Path) -> None:
         source, output = (safety.local_path(job[key]) for key in ("source_root", "output_root"))
         if source.is_relative_to(output) or output.is_relative_to(source):
             raise ValueError("기록의 원본과 결과 폴더가 겹칩니다.")
-        if (job["version"] != 1 or not job["entries"] or path.is_relative_to(source)
-                or path.drive.lower() != output.drive.lower() or not isinstance(job["job_id"], str)):
+        if (
+            job["version"] != 1
+            or not job["entries"]
+            or path.is_relative_to(source)
+            or path.drive.lower() != output.drive.lower()
+            or not isinstance(job["job_id"], str)
+        ):
             raise ValueError("잘못된 작업 기록입니다.")
         seen_src, seen_dst, seen_ids, seen_files, folders = set(), set(), set(), set(), set()
         for index, entry in enumerate(job["entries"], 1):
             src, dst = (safety.local_path(entry[key]) for key in ("src_abs_path", "dst_abs_path"))
             pid = entry["plan_id"]
-            if (src == source or not src.is_relative_to(source) or dst == output
-                    or not dst.is_relative_to(output) or path == dst or src in seen_src
-                    or dst in seen_dst or pid in seen_ids or entry["file_id"] in seen_files
-                    or entry["status"] != "COMMITTED" or entry["job_id"] != job["job_id"]
-                    or entry["action"] != job["entries"][0]["action"]
-                    or entry["action"] not in ("move", "symlink") or entry["seq_no"] != index
-                    or not isinstance(job["objects"][pid], list)
-                    or len(job["objects"][pid]) != (5 if entry["action"] == "move" else 3)
-                    or any(type(n) is not int for n in job["objects"][pid])
-                    or not JournalEntry.__required_keys__.issubset(entry)):
+            if (
+                src == source
+                or not src.is_relative_to(source)
+                or dst == output
+                or not dst.is_relative_to(output)
+                or path == dst
+                or src in seen_src
+                or dst in seen_dst
+                or pid in seen_ids
+                or entry["file_id"] in seen_files
+                or entry["status"] != "COMMITTED"
+                or entry["job_id"] != job["job_id"]
+                or entry["action"] != job["entries"][0]["action"]
+                or entry["action"] not in ("move", "symlink")
+                or entry["seq_no"] != index
+                or not isinstance(job["objects"][pid], list)
+                or len(job["objects"][pid]) != (5 if entry["action"] == "move" else 3)
+                or any(type(n) is not int for n in job["objects"][pid])
+                or not JournalEntry.__required_keys__.issubset(entry)
+            ):
                 raise ValueError("잘못된 항목 또는 원복 경로입니다.")
             seen_src.add(src)
             seen_dst.add(dst)
@@ -80,8 +95,7 @@ def open_job(path: Path, tx: Any, *, new: bool = False, write: bool = False) -> 
 
 
 def undo_entries(job: dict) -> list[JournalEntry]:
-    return [{**e, "status": "ROLLED_BACK", "timestamp": job["undone"]}
-            for e in reversed(job["entries"])]
+    return [{**e, "status": "ROLLED_BACK", "timestamp": job["undone"]} for e in reversed(job["entries"])]
 
 
 def read_entries(journal_path: str) -> list[JournalEntry]:

@@ -63,8 +63,8 @@ export function toContractState(game) {
     mode: "live",
     contractVersion: CONTRACT_VERSION,
     turn: game.turn,
-    maxTurns: null, // 서버는 아직 라운드 종료 규칙이 없다
-    marketPhase: "OPEN",
+    maxTurns: game.maxTurns,
+    marketPhase: game.marketPhase,
     config: { initialCash: game.initialCash, ...game.config },
     stocks: game.stocks.map(toStock),
     account: {

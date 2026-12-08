@@ -34,6 +34,9 @@ export function createApp({ market = new Market() } = {}) {
     if (!Number.isSafeInteger(count) || count < 1 || count > 100) {
       throw new GameError("count는 1~100 사이의 정수여야 합니다.");
     }
+    if (count > market.remainingTurns()) {
+      throw new GameError(`남은 턴은 ${market.remainingTurns()}턴입니다.`);
+    }
     for (let i = 0; i < count; i += 1) market.advanceTurn();
     res.json({ game: market.snapshot() });
   });

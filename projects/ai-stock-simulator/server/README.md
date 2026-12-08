@@ -21,16 +21,18 @@ npm test
 
 | 항목 | 현재 규칙 | 바꿀 곳 |
 | --- | --- | --- |
+| 종목 | 화면 데모와 같은 가상 종목 10개 (코드·업종·시작가) | `listings.mjs` |
 | 시간 | 턴 단위. 시작 시 8턴 기록을 만들어 둔다 | `HISTORY_TURNS` |
 | 라운드 | 30턴이 끝나면 장마감(`CLOSED`). 미체결 주문은 만료되고, 다시 시작 전까지 턴·주문·뉴스를 거절 | `MAX_TURNS` |
 | 턴 변동 | 평균 0, 표준편차 1.2%, 최대 ±8% | `VOLATILITY`, `MAX_DRIFT` |
 | 가격 | 모든 가격을 한국거래소 호가 단위로 맞춘다 | `ticks.mjs` |
+| 가격 제한폭 | 이전 턴 종가 ±30%. 캔들·뉴스 가격을 상·하한가 안으로 맞추고, 범위 밖 지정가는 거절 | `PRICE_LIMIT_RATIO`, `priceLimits` |
 | 뉴스 | 엔진으로 계산한 뒤 호가 단위로 맞춰 현재 턴 종가에 바로 반영 | `applyNews` |
-| 시장가 | 현재가로 즉시 체결 | `placeOrder` |
-| 지정가 | 현재가로 바로 살·팔 수 있으면 현재가로 즉시 체결. 아니면 대기하고 가격이 닿으면 주문 가격으로 체결 | `placeOrder`, `#matchOrders` |
+| 시장가 | 최우선 호가로 즉시 체결: 매수는 매도 1호가, 매도는 매수 1호가(=현재가) | `placeOrder` |
+| 지정가 | 최우선 호가에 닿으면 그 호가로 즉시 체결. 아니면 대기하고 가격이 닿으면 주문 가격으로 체결 | `placeOrder`, `#matchOrders` |
 | 대기 주문 | 매수는 현금, 매도는 수량을 묶어 둔다 | `availableCash`, `availableQuantity` |
-| 거래량·호가 잔량 | 종목별 기준 거래량으로 무작위 생성 (실제 주문장 아님) | `BASE_VOLUME`, `#makeBook` |
-| 배당 | 시작 후 10턴마다 삼송전자 주당 500원 (리뷰용 초안) | `DIVIDEND_INTERVAL`, `DIVIDEND_PER_SHARE` |
+| 거래량·호가 | 종목별 기준 거래량으로 잔량을 무작위 생성 (실제 주문장 아님). 매수 1호가 = 현재가, 상·하한가 근처에서는 5단계가 범위 안에 들어가게 당긴다 | `listings.mjs`, `#makeBook` |
+| 배당 | 종목별 배당률·주기 (화면 데모와 같음). 예: 삼송전자 0.4%, 5턴마다 | `listings.mjs`, `#payDividends` |
 | 수수료·세금 | 매매 수수료 0.015%, 매도세 0.18% (게임용) | `trading-costs.mjs` |
 
 ## API
@@ -61,13 +63,14 @@ npm test
   availableCash,              // 대기 매수 주문에 묶인 돈을 뺀 주문 가능 현금
   equity, profit,             // 총자산, 총 손익
   totalDividends,             // 게임 시작 이후 누적 배당금
-  nextDividendTurn,           // 다음 배당 지급 턴 (처음은 18)
+  nextDividendTurn,           // 어느 종목이든 다음 배당 지급 턴 (처음은 9)
   dividends: [{ turn, stockId, quantity, perShare, amount }], // 최신 회차부터 최대 50건
   stocks: [{
     id, name, price, previousClose,
     holding, availableQuantity, averagePrice,
     candles: [{ turn, open, high, low, close, volume }],  // 오래된 턴부터, 최대 200개
     book: { asks: [5개], bids: [5개] },                    // 현재가에서 가까운 호가부터의 잔량
+    quotes: { asks: [[가격, 잔량] 5개], bids: [[가격, 잔량] 5개] }, // 같은 잔량에 가격을 붙인 것
   }],
   orders: [{ id, turn, stockId, side, type, price, quantity, status }], // 대기 주문
   trades: [{ id, orderId, turn, stockId, side, price, quantity, amount, realizedProfit }], // 최신이 앞, 최대 50개
@@ -95,18 +98,18 @@ npm test
 - `ui/http-adapter.mjs`가 이 API를 동기 요청으로 불러 계약 메서드를 제공한다. `index.html`에서
   `main.mjs`보다 먼저 `<script type="module" src="./http-adapter.mjs"></script>`로 불러오면,
   서버가 응답할 때만 등록되고 정적 서버로 열면 기존 데모 어댑터가 쓰인다.
-- 30턴 장마감 상태를 화면에 전달한다. 종목 확장·종목별 배당·가격 제한폭·최우선 호가 체결은 별도 통합 PR이다.
+- 게임 규칙(종목 10개, 배당, 가격 제한폭, 최우선 호가 체결, 30턴 장마감)은 화면 데모와 같다. 위 게임 규칙 표를 본다.
 
-## 배당 규칙 초안
+## 배당 규칙
 
-게임은 차트 예제 이력이 있는 8턴에서 시작한다. 이후 10턴이 지난 18턴,
-28턴 등에 삼송전자 주당 500원을 지급한다. 한빛물류는 현재 무배당이다.
-주기와 금액은 팀 리뷰에서 확정할 초안이며 `market.mjs`의 상수로 관리한다.
+화면 데모(`ui/mock-adapter.mjs`)와 같은 규칙이다. 종목마다 `listings.mjs`에 배당률
+(`dividendYield`)과 주기(`dividendEveryTurns`)가 있다. 턴 번호가 주기로 나누어떨어지는 턴이
+끝날 때, 주당 `Math.round(종가 × 배당률)`원을 그때의 보유 수량만큼 지급한다.
+게임은 8턴에서 시작하므로 삼송전자(5턴마다)의 첫 지급은 10턴이다.
 
-지급 턴 시작 시의 실제 보유량을 기준으로 현금을 지급한 뒤 시세와 지정가 체결을 처리한다.
-매도 대기 중인 주식도 보유량에 포함하고 미체결 매수는 제외한다.
-지급 턴 안에서 체결된 거래는 다음 회차의 보유량에 반영된다.
-배당 기준과 지급은 같은 시점이며, 배당락에 따른 가격 조정은 후속 논의 항목이다.
+지급 턴의 시세와 지정가 체결을 먼저 처리한 뒤 보유량을 센다. 그 턴에 체결된 매수는 포함하고
+매도는 제외한다. 체결되지 않은 매도 대기 주식은 보유량에 포함한다.
+배당락에 따른 가격 조정은 후속 논의 항목이다.
 
 배당은 `advanceTurn()`에서만 처리하며 뉴스 반영·상태 조회로 재지급되지 않는다.
 API의 `game` 응답에 내역·누적액·다음 지급 턴이 포함된다.
@@ -124,13 +127,12 @@ API의 `game` 응답에 내역·누적액·다음 지급 턴이 포함된다.
 - 매수 현금 차감: 원금 + 수수료. 매도 현금 증가: 원금 - 수수료 - 매도세.
 - 대기 매수의 `reservedAmount`는 지정가 원금과 수수료 합계다. 접수 시 현금은
   차감하지 않고 주문 가능 금액만 줄이며, 취소 시 해제하고 체결 시 한 번만 차감한다.
-- `game.config`에 `commissionRate`, `sellTaxRate`, `game.totalFees`에 누적 수수료와
+- `game.config`에 `commissionRate`, `sellTaxRate`(가격 제한폭 추가 뒤 `priceLimitRatio`도), `game.totalFees`에 누적 수수료와
   매도세 합계를 제공한다. 최근 50건 밖의 비용도 누적하고 새 게임에서 0으로 초기화한다.
 - 체결의 기존 `amount`는 원금이다. `fee`, `tax`, `netAmount`를 추가한다.
   `netAmount`는 매수 지출액 또는 매도 수령액이다.
 - 기존 평균 단가와 `realizedProfit`은 비용 차감 전 기준을 유지한다.
   현금·총자산·`profit`에는 비용이 이미 반영되므로 `totalFees`를 다시 빼지 않는다.
 
-이번 변경은 비용 계산만 맞춘다. 데모의 최우선 호가 체결, 종목 수, 가격 제한폭,
-배당 주기·금액·지급 시점 및 서버 연결은 후속 작업이다. 서버는 현재가 체결과
-기존 배당 기준을 유지한다. UI는 연결할 때 서버의 비용 설정을 사용해야 한다.
+종목 수, 가격 제한폭, 배당, 최우선 호가 체결도 이후 데모와 같은 규칙으로 맞췄다(위 게임 규칙 표).
+UI는 서버의 `config`(비용·가격 제한폭 설정)를 사용해야 한다.

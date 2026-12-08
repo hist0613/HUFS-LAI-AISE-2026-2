@@ -1,10 +1,17 @@
 """Role A/D: CLI 입출력. 함수 내부에서 분류/파일 실행 알고리즘을 만들지 않는다."""
 
 import copy
+from pathlib import Path
 from typing import Any
 
+import content
+import executor
+import journal
+import planner
+import safety
+import scanner
 import workflow
-from models import LLMRequest, Plan, ScannedFile
+from models import Action, Excerpt, JournalEntry, LLMRequest, Method, Plan, Rule, ScannedFile
 
 _MAX_CONFIRM_RETRIES = 3
 
@@ -250,10 +257,230 @@ def review_plan(plan: Plan) -> Plan:
             _print_review_usage()
 
 
-def run_cli(source_root: str, output_root: str) -> None:
-    """두 절대 루트 -> CLI 상호작용. TODO: ARCHITECTURE의 호출 순서 연결.
+_RULE_FIELDS = ("ext", "name_contains", "modified_year", "modified_month")
 
-    스캔/선택 → 규칙 또는 동의한 LLM 요청 → 계획 → 검토 → 실행.
-    계획 저장/불러오기, 기록 기반 재개/되돌리기도 같은 핵심 함수를 호출한다.
-    """
-    raise NotImplementedError("TODO: CLI 전체 흐름 연결")
+
+def _prompt_yes_no(prompt: str, *, default: bool = False) -> bool:
+    """간단한 y/n 확인 입력을 받는다."""
+    answer = input(prompt).strip().lower()
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
+def _prompt_choice(prompt: str, options: tuple[str, ...], default: str) -> str:
+    """허용된 선택지 중 하나를 입력받는다."""
+    while True:
+        value = input(prompt).strip().lower() or default
+        if value in options:
+            return value
+        print(f"허용된 값({', '.join(options)}) 중 하나를 입력해주세요.")
+
+
+def _prompt_scan_options() -> tuple[int | None, tuple[str, ...]]:
+    """탐색 깊이(max_depth)와 제외 폴더(exclude_dirs)를 입력받는다."""
+    while True:
+        raw_depth = input("탐색 최대 깊이 (엔터=무제한): ").strip()
+        if not raw_depth:
+            max_depth: int | None = None
+            break
+        try:
+            max_depth = int(raw_depth)
+            break
+        except ValueError:
+            print("정수를 입력해주세요.")
+    raw_excludes = input("제외할 상대 폴더 (쉼표 구분, 엔터=없음): ").strip()
+    excludes = tuple(item.strip() for item in raw_excludes.split(",") if item.strip())
+    return max_depth, excludes
+
+
+def _prompt_rules() -> list[Rule]:
+    """한 줄씩 'field value target_dir' 형식의 Rule 목록을 입력받는다."""
+    rules: list[Rule] = []
+    print(f"규칙 입력 (형식: field value target_dir, field={', '.join(_RULE_FIELDS)}, 빈 줄=완료):")
+    while True:
+        raw = input("규칙> ").strip()
+        if not raw:
+            return rules
+        parts = raw.split(maxsplit=2)
+        if len(parts) != 3 or parts[0] not in _RULE_FIELDS:
+            print(f"규칙 형식이 올바르지 않습니다. (예: ext .pdf 문서/PDF)")
+            continue
+        rules.append({"field": parts[0], "value": parts[1], "target_dir": parts[2]})  # type: ignore[typeddict-item]
+
+
+def _confirm_move_warning(stage_prompt: str) -> bool:
+    """실제 이동(move) 경고 문구를 표시하고 동의를 확인한다."""
+    print(executor.MOVE_WARNING)
+    return _prompt_yes_no(stage_prompt, default=False)
+
+
+def _prepare_llm_request(
+    source_root: str, output_root: str, files: list[ScannedFile]
+) -> LLMRequest | None:
+    """허용 시에만 본문을 추출하고 미리보기 동의 후 LLMRequest를 반환한다."""
+    excerpts: list[Excerpt] = []
+    if _prompt_yes_no("문서 본문 일부를 읽어 LLM에 전달할까요? (y/N): "):
+        selected_ids = [file["file_id"] for file in files if file["selected"]]
+        raw_ids = input("본문을 읽을 file_id (공백 구분, 엔터=전체 선택 파일): ").strip()
+        allowed_ids = raw_ids.split() if raw_ids else selected_ids
+        raw_chars = input("파일당 최대 추출 글자 수 (기본 500): ").strip()
+        max_chars = int(raw_chars) if raw_chars else 500
+        excerpts = content.extract_excerpts(source_root, files, allowed_ids=allowed_ids, max_chars=max_chars)
+        for excerpt in excerpts:
+            if excerpt["error"] is not None:
+                print(f"본문 읽기 건너뜀 ({excerpt['file_id']}): {_sanitize_text(excerpt['error'])}")
+    request = content.build_llm_request(files, output_root, excerpts)
+    if not confirm_llm_request(request):
+        print("LLM 전송이 취소되었습니다.")
+        return None
+    return request
+
+
+def _print_entries(entries: list[JournalEntry]) -> None:
+    """실행·원복 기록 목록을 출력한다."""
+    if not entries:
+        print("실행 기록이 없습니다.")
+        return
+    for entry in entries:
+        msg = f" | {_sanitize_text(entry['message'])}" if entry["message"] else ""
+        print(
+            f"[{entry['seq_no']}] {entry['status']} {entry['file_id']} "
+            f"({_sanitize_text(entry['dst_abs_path'])}){msg}"
+        )
+
+
+def _execute_reviewed_plan(reviewed: Plan) -> None:
+    """검토 완료된 계획의 승인 항목을 실행하고 부분 실행 예외를 안내한다."""
+    approved_items = [item for item in reviewed["items"] if item["approved"]]
+    if not approved_items:
+        print("승인된 항목이 없어 실행하지 않습니다.")
+        return
+    action = approved_items[0]["action"]
+    move_confirmed = False
+    if action == "symlink":
+        safety.check_symlink_permission(reviewed["output_root"])
+    elif action == "move":
+        if not _confirm_move_warning("최종 확인: 실제 이동을 실행할까요? (y/N): "):
+            print("실행이 취소되었습니다.")
+            return
+        move_confirmed = True
+
+    raw_journal = input("실행 기록(JSONL) 저장 경로: ").strip()
+    if not raw_journal:
+        print("실행 기록 경로가 비어 있어 실행을 취소합니다.")
+        return
+    journal_path = str(Path(raw_journal).resolve())
+    try:
+        entries = executor.execute_plan(reviewed, journal_path, move_confirmed=move_confirmed)
+    except (ValueError, OSError) as error:
+        print(f"실행 중 오류 발생: {error}")
+        print(f"예외 전까지 일부 작업이 수행되었을 수 있습니다. 기록 경로: {journal_path}")
+        print("중단 지점 재개(resume_job), 되돌리기(rollback_job) 또는 재검토를 진행하세요.")
+        return
+    _print_entries(entries)
+
+
+def _handle_organize(source_root: str, output_root: str) -> None:
+    """탐색 -> 선택 -> 분류 -> 검토 -> 저장/실행 흐름을 수행한다."""
+    max_depth, exclude_dirs = _prompt_scan_options()
+    scanned = scanner.scan_files(source_root, max_depth=max_depth, exclude_dirs=exclude_dirs)
+    selected_files = select_files(scanned)
+    if not any(file["selected"] for file in selected_files):
+        print("선택된 파일이 없습니다.")
+        return
+
+    action: Action = _prompt_choice("실행 방식 선택 (symlink/move, 기본 symlink): ", ("symlink", "move"), "symlink")  # type: ignore[assignment]
+    if action == "move" and not _confirm_move_warning("실제 파일 이동(move) 모드를 계속 진행하시겠습니까? (y/N): "):
+        print("실행이 취소되었습니다.")
+        return
+
+    method: Method = _prompt_choice("분류 방식 선택 (rules/llm/hybrid, 기본 rules): ", ("rules", "llm", "hybrid"), "rules")  # type: ignore[assignment]
+    rules: list[Rule] = _prompt_rules() if method in ("rules", "hybrid") else []
+    request: LLMRequest | None = None
+    endpoint, model = "", ""
+    if method in ("llm", "hybrid"):
+        request = _prepare_llm_request(source_root, output_root, selected_files)
+        if request is None:
+            return
+        endpoint = input("LLM 엔드포인트 (엔터=기본값): ").strip()
+        model = input("LLM 모델 (엔터=기본값): ").strip()
+
+    try:
+        plan = workflow.create_plan(
+            source_root, output_root, selected_files, rules,
+            action=action, method=method, request=request, endpoint=endpoint, model=model,
+        )
+    except RuntimeError as error:
+        print(f"LLM 분류 실패: {error}")
+        if not _prompt_yes_no("규칙 모드로 다시 시도할까요? (y/N): "):
+            return
+        if not rules:
+            rules = _prompt_rules()
+        plan = workflow.create_plan(source_root, output_root, selected_files, rules, action=action, method="rules")
+
+    reviewed = review_plan(plan)
+    save_path = input("계획을 JSON 파일로 저장할 경로 (엔터=건너뛰기): ").strip()
+    if save_path:
+        planner.save_plan(reviewed, str(Path(save_path).resolve()))
+    _execute_reviewed_plan(reviewed)
+
+
+def _handle_load_plan() -> None:
+    """저장된 계획을 불러와 재검증·재검토 후 실행한다."""
+    plan_path = str(Path(input("불러올 계획(JSON) 경로: ").strip()).resolve())
+    prepared = workflow.prepare_review(planner.load_plan(plan_path))
+    _execute_reviewed_plan(review_plan(prepared))
+
+
+def _handle_resume() -> None:
+    """중단된 작업의 계획과 기록을 확인한 뒤 재개한다."""
+    plan_path = str(Path(input("재개할 계획(JSON) 경로: ").strip()).resolve())
+    journal_path = str(Path(input("기존 실행 기록(JSONL) 경로: ").strip()).resolve())
+    loaded = planner.load_plan(plan_path)
+    _print_entries(journal.read_entries(journal_path))
+    move_confirmed = False
+    if any(item["action"] == "move" for item in loaded["items"]):
+        if not _confirm_move_warning("중단된 move 작업을 재개할까요? (y/N): "):
+            print("재개가 취소되었습니다.")
+            return
+        move_confirmed = True
+    try:
+        _print_entries(executor.resume_job(loaded, journal_path, move_confirmed=move_confirmed))
+    except (ValueError, OSError) as error:
+        print(f"재개 중 오류 발생: {error}")
+        print(f"일부 작업이 수행되었을 수 있습니다. 기록 경로: {journal_path} (rollback_job으로 원복 가능)")
+
+
+def _handle_history_and_rollback() -> None:
+    """실행 기록을 조회하고 원할 경우 보수적 되돌리기를 실행한다."""
+    journal_path = str(Path(input("조회할 실행 기록(JSONL) 경로: ").strip()).resolve())
+    entries = journal.read_entries(journal_path)
+    _print_entries(entries)
+    if entries and _prompt_yes_no("이 실행 기록을 되돌릴까요? (y/N): "):
+        undone = executor.rollback_job(journal_path)
+        _print_entries(undone)
+        if any(entry["status"] == "CONFLICT" for entry in undone):
+            print("충돌(CONFLICT) 항목은 외부 변경을 보존하기 위해 삭제하지 않았습니다.")
+
+
+def run_cli(source_root: str, output_root: str) -> None:
+    """두 절대 루트 -> CLI 상호작용."""
+    src = str(Path(source_root).resolve())
+    dst = str(Path(output_root).resolve())
+    safety.validate_roots(src, dst)
+    print("1) 새로 정리  2) 계획 불러오기  3) 중단 작업 재개  4) 이력 조회/원복  q) 종료")
+    try:
+        choice = input("작업 선택 (1/2/3/4/q): ").strip().lower()
+        if choice == "1":
+            _handle_organize(src, dst)
+        elif choice == "2":
+            _handle_load_plan()
+        elif choice == "3":
+            _handle_resume()
+        elif choice == "4":
+            _handle_history_and_rollback()
+    except (EOFError, KeyboardInterrupt):
+        print("\n작업을 중단합니다.")
+    except NotImplementedError as error:
+        print(f"미구현 기능 안내: {error}")

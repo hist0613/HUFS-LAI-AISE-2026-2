@@ -112,3 +112,22 @@ test("종목 10개의 ID·코드·이름·업종·시작가가 화면 데모와 
     assert.deepEqual(pick(state.stocks), pick(mock.stocks));
     assert.deepEqual(state.stocks.map((stock) => stock.candles.at(-1).close), mock.stocks.map((stock) => stock.candles[0].open));
   }));
+
+test("뉴스 계약은 가격과 구독 상태를 갱신하고 잘못된 뉴스와 장마감 요청은 거부한다", () =>
+  withServer(async (send, market) => {
+    const before = (await send("GET", "/state")).body;
+    const event = { stockId: "samsong", headline: "[예제] 신규 계약", changePercent: 2 };
+    const applied = await send("POST", "/events", event);
+    assert.equal(applied.status, 201);
+    assert.equal(applied.body.ok, true);
+    assert.ok(applied.body.state.stocks[0].candles.at(-1).close > before.stocks[0].candles.at(-1).close);
+    assert.equal(applied.body.state.events[0].headline, event.headline);
+    const invalid = await send("POST", "/events", { ...event, stockId: "missing" });
+    assert.equal(invalid.body.ok, false);
+    assert.deepEqual(invalid.body.state, applied.body.state);
+    while (market.remainingTurns() > 0) market.advanceTurn();
+    const closed = (await send("GET", "/state")).body;
+    const rejected = await send("POST", "/events", event);
+    assert.equal(rejected.body.ok, false);
+    assert.deepEqual(rejected.body.state, closed);
+  }));

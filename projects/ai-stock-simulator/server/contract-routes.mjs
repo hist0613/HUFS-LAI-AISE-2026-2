@@ -11,6 +11,11 @@ export function createContractRouter(market) {
   // 화면 전체 상태
   router.get("/state", (req, res) => res.json(state()));
 
+  router.post("/events", (req, res) => {
+    market.applyNews(req.body);
+    res.status(201).json({ ok: true, message: "뉴스를 시장 가격에 반영했습니다.", state: state() });
+  });
+
   // 주문. 즉시 체결이면 code "FILLED"와 trade, 대기면 code "OPEN"과 order를 준다.
   router.post("/orders", (req, res) => {
     const { order, trade } = market.placeOrder(req.body);

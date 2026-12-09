@@ -108,7 +108,7 @@ status는 PENDING/COMMITTED/ROLLED_BACK/FAILED/CONFLICT만 사용합니다.
 
 | 함수 | 입력 | 반환 |
 |---|---|---|
-| scan_files | source_root; max_depth=None, exclude_dirs=() | list[ScannedFile] |
+| scan_files | source_root; max_depth=None, exclude_dirs=(), modified_from=None, modified_to=None, extensions=() | list[ScannedFile] |
 | select_files | files | list[ScannedFile] |
 | extract_excerpts | source_root, files; allowed_ids, max_chars | list[Excerpt] |
 | build_llm_request | files, output_root, excerpts | LLMRequest |

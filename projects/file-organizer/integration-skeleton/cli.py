@@ -1,6 +1,7 @@
 """Role A/D: CLI 입출력. 함수 내부에서 분류/파일 실행 알고리즘을 만들지 않는다."""
 
 import copy
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -405,10 +406,24 @@ def _execute_reviewed_plan(reviewed: Plan) -> None:
     _print_entries(entries)
 
 
-def _handle_organize(source_root: str, output_root: str) -> None:
+def _handle_organize(
+    source_root: str,
+    output_root: str,
+    *,
+    modified_from: date | datetime | None,
+    modified_to: date | datetime | None,
+    extensions: tuple[str, ...],
+) -> None:
     """탐색 -> 선택 -> 분류 -> 검토 -> 저장/실행 흐름을 수행한다."""
     max_depth, exclude_dirs = _prompt_scan_options()
-    scanned = scanner.scan_files(source_root, max_depth=max_depth, exclude_dirs=exclude_dirs)
+    scanned = scanner.scan_files(
+        source_root,
+        max_depth=max_depth,
+        exclude_dirs=exclude_dirs,
+        modified_from=modified_from,
+        modified_to=modified_to,
+        extensions=extensions,
+    )
     selected_files = select_files(scanned)
     if not any(file["selected"] for file in selected_files):
         print("선택된 파일이 없습니다.")
@@ -488,8 +503,15 @@ def _handle_history_and_rollback() -> None:
             print("충돌(CONFLICT) 항목은 외부 변경을 보존하기 위해 삭제하지 않았습니다.")
 
 
-def run_cli(source_root: str, output_root: str) -> None:
-    """두 절대 루트 -> CLI 상호작용."""
+def run_cli(
+    source_root: str,
+    output_root: str,
+    *,
+    modified_from: date | datetime | None = None,
+    modified_to: date | datetime | None = None,
+    extensions: tuple[str, ...] = (),
+) -> None:
+    """두 절대 루트와 선택적인 스캔 필터 -> CLI 상호작용."""
     src = str(Path(source_root).resolve())
     dst = str(Path(output_root).resolve())
     safety.validate_roots(src, dst)
@@ -497,7 +519,7 @@ def run_cli(source_root: str, output_root: str) -> None:
     try:
         choice = input("작업 선택 (1/2/3/4/q): ").strip().lower()
         if choice == "1":
-            _handle_organize(src, dst)
+            _handle_organize(src, dst, modified_from=modified_from, modified_to=modified_to, extensions=extensions)
         elif choice == "2":
             _handle_load_plan()
         elif choice == "3":

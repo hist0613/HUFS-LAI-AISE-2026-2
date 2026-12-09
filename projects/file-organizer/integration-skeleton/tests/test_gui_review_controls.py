@@ -11,7 +11,8 @@ from test_gui_manual_review import descendants, manual_review
 
 def test_visible_history_and_origin_for_renamed_or_unassigned_files(manual_review):
     root, buttons, after, history, plan = manual_review
-    _, before, _, _ = [w for w in descendants(root.children["manual"]) if isinstance(w, ttk.Treeview)]
+    manual = root.children["page"].content.children["manual"]
+    _, before, _, _ = [w for w in descendants(manual) if isinstance(w, ttk.Treeview)]
     first, second, pending = plan["files"]
     plan["items"].pop()
     plan["items"][1].update(target_rel_path="sorted/renamed.txt", reason="회의록")

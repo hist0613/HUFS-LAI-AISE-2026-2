@@ -136,10 +136,11 @@ class FolderSettingsTests(unittest.TestCase):
             gui.launch()
             self.root.update()
         load.assert_called_once()
-        entries = [widget for row in self.root.children["manual"].winfo_children() for widget in row.winfo_children()
+        content = self.root.children["page"].content
+        entries = [widget for row in content.children["manual"].winfo_children() for widget in row.winfo_children()
                    if widget.winfo_class() == "TEntry"]
         self.assertEqual([entry.get() for entry in entries[:2]], ["", ""])
-        button = next(widget for row in self.root.children["automatic"].winfo_children()
+        button = next(widget for row in content.children["automatic"].winfo_children()
                       for widget in row.winfo_children()
                       if widget.winfo_class() == "TButton" and widget.cget("text") == "default 폴더 설정")
         with patch("gui.FolderSettings") as dialog:

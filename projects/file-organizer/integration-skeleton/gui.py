@@ -25,6 +25,7 @@ from folder_settings import FolderSettings
 from manual_preview import ManualPreviewWindow, ManualSelection
 from models import Action, ExecutionResult, JournalEntry, LLMRequest, Plan
 from replay import read_replay_entries, replay_steps, show_replay
+from ui_scroll import ScrollPage, ScrolledTree
 from ui_tooltip import Tooltip
 from watch_panel import WatchWindow
 
@@ -565,6 +566,7 @@ def _connect_live_gui(
     status_var: tk.StringVar,
     invoke: Callable[[Callable[[], None]], None],
     *,
+    action_options: ttk.Frame,
     auto_scan: bool = False,
 ) -> None:
     """실제 GUI 위젯에 상태 갱신, 폴더 트리 선택, 드래그앤드랍 이벤트를 연결한다."""
@@ -589,7 +591,9 @@ def _connect_live_gui(
         selected_history = history.selection()
         selected_after = after.selection() if keep_after_selection else ()
         focused_after = after.focus() if keep_after_selection else ""
-        for tree in (files_view, before, after, history):
+        trees = (files_view, before, after, history)
+        scroll_positions = [tree.yview()[0] for tree in trees]
+        for tree in trees:
             clear(tree)
         folder_selections: dict[str, set[bool]] = {}
         for file in _STATE["files"]:
@@ -643,6 +647,9 @@ def _connect_live_gui(
             history.insert("", "end", values=(entry["status"], f"{entry['file_id']} {entry['message']}"))
         if selected_history and history.exists(selected_history[0]):
             history.selection_set(selected_history[0])
+        for tree, position in zip(trees, scroll_positions):
+            if position:
+                tree.yview_moveto(position)
         for text in ("선택 항목 승인", "선택 항목 제외", "선택 목적지 수정"):
             buttons[text].configure(state="normal" if plan and plan["items"] else "disabled")
         buttons["계획 저장"].configure(state="normal" if plan else "disabled")
@@ -659,8 +666,6 @@ def _connect_live_gui(
         finally:
             refresh(keep_after_selection=True)
 
-    action_options = ttk.Frame(after.master)
-    action_options.pack(fill="x", before=after, padx=4, pady=4)
     ttk.Label(action_options, text="실행 방식").pack(side="left", padx=(0, 8))
     ttk.Radiobutton(action_options, text="심링크 만들기", value="symlink", variable=action_var,
                     command=lambda: invoke(lambda: choose_action("symlink"))).pack(side="left")
@@ -891,6 +896,8 @@ def launch(
         root.withdraw()
     root.title("JAPA · " + ("MOCK 데모 (실제 작업 없음)" if demo else "파일 정리"))
     root.geometry("1000x800")
+    page = ScrollPage(root, name="page")
+    page.pack(fill="both", expand=True)
     source = tk.StringVar(root, value=source_root)
     output = tk.StringVar(root, value=output_root)
 
@@ -914,7 +921,7 @@ def launch(
             messagebox.showinfo("처리 안내", str(error), parent=root)
 
     if not demo:
-        automatic = ttk.Frame(root, name="automatic")
+        automatic = ttk.Frame(page.content, name="automatic")
         automatic.pack(fill="x", padx=10, pady=10)
         automatic_title = ttk.Label(automatic, text="default 폴더 · 자동 분류할 폴더", font=("", 11, "bold"))
         automatic_title.pack(anchor="w")
@@ -1023,8 +1030,8 @@ def launch(
 
         root.after_idle(initialize)
 
-    ttk.Separator(root, orient="horizontal").pack(fill="x", padx=10, pady=3)
-    manual = ttk.Frame(root, name="manual")
+    ttk.Separator(page.content, orient="horizontal").pack(fill="x", padx=10, pady=3)
+    manual = ttk.Frame(page.content, name="manual")
     manual.pack(fill="both", expand=True, padx=10)
     manual_title = ttk.Label(manual, text="manual · 분류할 폴더 수동 선택", font=("", 11, "bold"))
     manual_title.pack(anchor="w")
@@ -1075,46 +1082,51 @@ def launch(
         ),
     )
     ttk.Label(manual, textvariable=status_var, wraplength=960).pack(pady=3)
+    file_list = ScrolledTree(manual, columns=("selected", "file") if demo else ("selected",),
+                             show="headings" if demo else "tree headings", height=4)
+    files = file_list.tree
     if demo:
-        files = ttk.Treeview(manual, columns=("selected", "file"), show="headings", height=4)
         files.heading("selected", text="선택")
         files.heading("file", text="탐색된 파일")
     else:
-        files = ttk.Treeview(manual, columns=("selected",), show="tree headings", height=4)
         files.heading("#0", text="탐색된 폴더 / 파일")
         files.heading("selected", text="선택 (행 더블클릭)")
         files.column("selected", width=155, stretch=False, anchor="center")
-    files.pack(fill="x", padx=10)
+    file_list.pack(fill="x", padx=10)
     comparison = ttk.Frame(manual)
     comparison.pack(fill="both", expand=True, padx=10, pady=3)
     comparison_trees = []
     for title in ("정리 전", "정리 후"):
         panel = ttk.LabelFrame(comparison, text=title)
         panel.pack(side="left", fill="both", expand=True)
-        if demo:
-            tree = ttk.Treeview(panel, height=5)
-        elif title == "정리 전":
-            tree = ttk.Treeview(panel, columns=("state",), height=5)
+        columns = ()
+        if not demo:
+            columns = ("state",) if title == "정리 전" else ("source", "reason")
+        table = ScrolledTree(panel, columns=columns, height=5)
+        tree = table.tree
+        if not demo and title == "정리 전":
             tree.heading("#0", text="원본 경로")
             tree.column("#0", width=140)
             tree.heading("state", text="분류 상태")
             tree.column("state", width=75, stretch=False)
-        else:
-            tree = ttk.Treeview(panel, columns=("source", "reason"), height=5)
+        elif not demo:
             for key, label, width in (("#0", "목적지", 160), ("source", "원본 경로", 140), ("reason", "분류 이유", 155)):
                 tree.heading(key, text=label)
                 tree.column(key, width=width)
-        tree.pack(fill="both", expand=True)
+        table.pack(fill="both", expand=True)
         comparison_trees.append(tree)
         if title == "정리 후" and not demo:
+            action_options = ttk.Frame(panel)
+            action_options.pack(fill="x", before=table, padx=4, pady=4)
             review_controls = ttk.Frame(panel)
-            review_controls.pack(side="bottom", fill="x", before=tree)
+            review_controls.pack(side="bottom", fill="x", before=table)
             for text in ("선택 항목 승인", "선택 항목 제외", "선택 목적지 수정"):
                 buttons[text] = ttk.Button(review_controls, text=text)
                 buttons[text].pack(side="left", padx=4, pady=4)
                 if text != "선택 목적지 수정":
                     Tooltip(buttons[text], "Ctrl 또는 Shift를 누른 채 클릭하면 여러 파일 행을 선택할 수 있습니다.")
-    history = ttk.Treeview(manual, columns=("status", "message"), show="headings", height=3)
+    history_list = ScrolledTree(manual, columns=("status", "message"), show="headings", height=3)
+    history = history_list.tree
     history.heading("status", text="실행 상태")
     history.heading("message", text="기록 / 충돌 안내")
     if not demo:
@@ -1126,13 +1138,15 @@ def launch(
         buttons["저장 계획 재검토 / 완료 확인"] = ttk.Button(footer, text="저장 계획 재검토 / 완료 확인")
         buttons["저장 계획 재검토 / 완료 확인"].pack(side="right")
         ttk.Button(footer, text="이력 리플레이", command=lambda: invoke(lambda: on_replay(root))).pack(side="right", padx=4)
-    history.pack(side="bottom", before=comparison, fill="x", padx=10, pady=3)
+    history_list.pack(side="bottom", before=comparison, fill="x", padx=10, pady=3)
     if demo:
         from demo import connect_gui
 
         connect_gui(source, output, files, *comparison_trees, history, buttons)
     else:
         _connect_live_gui(
-            root, source, output, files, *comparison_trees, history, buttons, status_var, invoke, auto_scan=auto_scan
+            root, source, output, files, *comparison_trees, history, buttons, status_var, invoke,
+            action_options=action_options, auto_scan=auto_scan,
         )
+    page.bind_wheel()
     root.mainloop()

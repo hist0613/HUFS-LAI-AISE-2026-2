@@ -94,8 +94,8 @@ class RunCliTests(unittest.TestCase):
         )
         self.assertFalse(mock_exec.call_args.kwargs["move_confirmed"])
         mock_create.assert_called_once_with(
-            str(Path("src").resolve()), str(Path("out").resolve()), make_files(), [],
-            action="symlink", method="llm", request=request,
+            str(Path("src").resolve()), str(Path("out").resolve()), make_files(),
+            action="symlink", request=request,
             endpoint="https://example.invalid", model="mock-model",
         )
         prompts = " ".join(call.args[0] for call in mock_input.call_args_list)
@@ -148,7 +148,7 @@ class RunCliTests(unittest.TestCase):
         mock_extract.assert_called_once()
         self.assertIn("암호 보호됨", stdout.getvalue())
         mock_create.assert_called_once()
-        self.assertEqual(mock_create.call_args.kwargs["method"], "llm")
+        self.assertEqual(mock_create.call_args.kwargs["request"], req)
         mock_review.assert_not_called()
         mock_exec.assert_not_called()
         self.assertIn("LLM 분류 실패: API 오류", stdout.getvalue())

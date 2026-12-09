@@ -5,7 +5,7 @@ from tkinter import StringVar, ttk
 from unittest.mock import patch
 
 import workflow
-from models import JournalEntry, Plan, PlanItem, Rule, ScannedFile
+from models import JournalEntry, LLMRequest, Plan, PlanItem, ScannedFile
 
 SOURCE, OUTPUT = "/DEMO/source", "/DEMO/output"
 STAMP = "2026-11-22T00:00:00Z"
@@ -32,7 +32,7 @@ def sample_files() -> list[ScannedFile]:
     ]
 
 
-def classify(files: list[ScannedFile], rules: list[Rule]) -> list[PlanItem]:
+def classify(request: LLMRequest, *, endpoint: str, model: str) -> list[PlanItem]:
     """분류 알고리즘 대신 선택 샘플에 대응하는 고정 목적지를 반환한다."""
     return [
         {
@@ -43,17 +43,21 @@ def classify(files: list[ScannedFile], rules: list[Rule]) -> list[PlanItem]:
             "reason": "MOCK: 고정 샘플 분류",
             "approved": False,
         }
-        for file in files
+        for file in request["files"]
         if file["selected"]
     ]
 
 
 def create_plan(files: list[ScannedFile]) -> Plan:
     """실제 workflow 연결에 가짜 분류/검증을 잠시 공급한다. 종료 시 원복한다."""
+    request: LLMRequest = {
+        "files": [file for file in files if file["selected"] is True],
+        "output_dirs": [], "excerpts": [],
+    }
     with patch("safety.validate_roots"), patch("safety.validate_plan"), patch(
-        "classifier.classify_rules", side_effect=classify
+        "classifier.classify_llm", side_effect=classify
     ), patch("planner.resolve_conflicts", side_effect=lambda plan: plan):
-        return workflow.create_plan(SOURCE, OUTPUT, files, [])
+        return workflow.create_plan(SOURCE, OUTPUT, files, request=request)
 
 
 def execute(plan: Plan) -> list[JournalEntry]:

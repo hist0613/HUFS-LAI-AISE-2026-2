@@ -48,7 +48,7 @@ class FolderSettings(tk.Toplevel):
     def __init__(self, parent: tk.Misc, source: list[str], output: list[str],
                  on_saved: Callable[[list[str], list[str]], None]) -> None:
         super().__init__(parent)
-        self.title("기본 Source / Target 폴더 설정")
+        self.title("default 폴더 설정 · 자동 분류")
         self.geometry("820x680")
         self.transient(parent)
         self.on_saved = on_saved
@@ -82,10 +82,10 @@ class FolderSettings(tk.Toplevel):
                        command=lambda value=box: self.assign(value)).pack(side="left")
             row = ttk.Frame(self)
             row.pack(fill="x", padx=10, pady=3)
-            ttk.Label(row, text=f"{label} 목록").pack(side="left")
+            ttk.Label(row, text="감시할 폴더 (Source)" if label == "Source" else "정리할 위치 (Target)").pack(side="left")
             ttk.Button(row, text="선택 항목 삭제", command=lambda value=box: self.remove(value)).pack(side="right")
             box.pack(fill="x", padx=10)
-        ttk.Label(self, text="각 Source의 파일을 모든 Target 후보 중에서 분류합니다.").pack()
+        ttk.Label(self, text="자동 분류용 폴더입니다. 감시 중 새로 들어온 파일의 목적지를 Target 중에서 결정합니다.").pack()
         ttk.Label(self, textvariable=self.status, wraplength=680).pack(fill="x", padx=10, pady=5)
         ttk.Label(self, text="폴더 저장은 자동 감시 또는 외부 전송 동의가 아닙니다.").pack()
         actions = ttk.Frame(self)

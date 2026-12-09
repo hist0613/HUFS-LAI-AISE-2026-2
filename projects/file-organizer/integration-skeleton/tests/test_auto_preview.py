@@ -143,7 +143,8 @@ class AutoPreviewTests(unittest.TestCase):
         self.api.side_effect = answer
         try:
             self.window.send()
-            self.assertTrue(started.wait(1))
+            # 실제 GUI처럼 메인 이벤트 루프를 유지하면서 작업 시작을 기다린다.
+            self.wait(started.is_set)
             self.window.close()
             self.assertTrue(self.review.cancelled.is_set())
         finally:

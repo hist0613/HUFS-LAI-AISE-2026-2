@@ -136,16 +136,19 @@ class FolderSettingsTests(unittest.TestCase):
             gui.launch()
             self.root.update()
         load.assert_called_once()
-        entries = [widget for row in self.root.winfo_children() for widget in row.winfo_children()
+        entries = [widget for row in self.root.children["manual"].winfo_children() for widget in row.winfo_children()
                    if widget.winfo_class() == "TEntry"]
-        self.assertEqual([entry.get() for entry in entries[:2]], [str(self.source.resolve()), str(self.target.resolve())])
-        button = next(widget for widget in self.root.winfo_children()
-                      if widget.winfo_class() == "TButton" and "기본 폴더" in widget.cget("text"))
+        self.assertEqual([entry.get() for entry in entries[:2]], ["", ""])
+        button = next(widget for row in self.root.children["automatic"].winfo_children()
+                      for widget in row.winfo_children()
+                      if widget.winfo_class() == "TButton" and widget.cget("text") == "default 폴더 설정")
         with patch("gui.FolderSettings") as dialog:
             button.invoke()
             button.invoke()
             dialog.assert_called_once()
             dialog.return_value.lift.assert_called_once()
+        for widget in self.root.winfo_children():
+            widget.destroy()
         with patch("gui.tk.Tk", return_value=self.root), patch.object(self.root, "mainloop"), patch(
             "folder_config.load_folder_lists", side_effect=AssertionError("demo config I/O")
         ), patch("demo.connect_gui"):

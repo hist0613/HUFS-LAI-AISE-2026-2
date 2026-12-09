@@ -10,6 +10,7 @@ import folder_config
 from watch_monitor import FileMonitor, WatchNotice
 from auto_review import AutoReview
 from auto_preview import ReviewWindow
+from ui_tooltip import Tooltip
 
 
 def run_session(sources: list[str], targets: list[str], recursive: bool,
@@ -41,12 +42,15 @@ def run_session(sources: list[str], targets: list[str], recursive: bool,
 
 
 class WatchWindow(tk.Toplevel):
-    def __init__(self, parent: tk.Misc, configuration: Callable[[], tuple[list[str], list[str]]]) -> None:
+    def __init__(self, parent: tk.Misc, configuration: Callable[[], tuple[list[str], list[str]]], *,
+                 on_state: Callable[[str, str], None] | None = None) -> None:
         super().__init__(parent)
-        self.title("신규 파일 감시")
+        self.title("감지된 파일")
         self.geometry("850x450")
         self.configuration = configuration
+        self.on_state = on_state
         self.phase = "stopped"
+        self.stop_detail = ""
         self.closed = False
         self.session_thread: threading.Thread | None = None
         self.notices = queue.Queue()
@@ -56,21 +60,12 @@ class WatchWindow(tk.Toplevel):
         self.review_window: ReviewWindow | None = None
         self.handled: set[tuple] = set()
         self.auto_review = tk.BooleanVar(self, value=False)
-        self.status = tk.StringVar(self, value="저장된 모든 Source를 감시합니다. 프로그램 종료 시 감시도 종료됩니다.")
-        self.recursive = tk.BooleanVar(self, value=False)
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=10, pady=10)
-        self.start_button = ttk.Button(bar, text="감시 시작", command=self.start)
-        self.start_button.pack(side="left")
-        self.stop_button = ttk.Button(bar, text="감시 종료", command=self.stop, state="disabled")
-        self.stop_button.pack(side="left", padx=5)
-        self.recursive_box = ttk.Checkbutton(bar, text="하위 폴더 포함", variable=self.recursive)
-        self.recursive_box.pack(side="left")
+        self.status = tk.StringVar(self, value="감시 꺼짐")
         options = ttk.Frame(self)
-        options.pack(fill="x", padx=10)
-        ttk.Checkbutton(options, text="새 파일 자동 분류 검토 창 표시", variable=self.auto_review).pack(side="left")
-        ttk.Button(options, text="선택 파일 분류 검토", command=self.open_review).pack(side="left", padx=5)
-        ttk.Label(self, text="분류 요청마다 서버와 전송 내용을 확인합니다. 승인 전에는 파일을 변경하지 않습니다.").pack()
+        options.pack(fill="x", padx=10, pady=10)
+        self.review_button = ttk.Button(options, text="선택 파일 다시 검토", command=self.open_review, state="disabled")
+        self.review_button.pack(side="left")
+        Tooltip(self.review_button, "검토 창을 닫은 파일을 목록에서 선택한 뒤 다시 여세요. 서버 전송 동의와 파일 실행 승인은 다시 확인합니다.")
         self.tree = ttk.Treeview(self, columns=("source", "path", "state"), show="headings")
         for key, label in (("source", "Source"), ("path", "신규 파일"), ("state", "상태")):
             self.tree.heading(key, text=label)
@@ -79,6 +74,11 @@ class WatchWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Destroy>", self.on_destroy)
         self.poll_id = self.after(100, self.poll)
+
+    def sync_controls(self) -> None:
+        self.review_button.configure(state="normal" if self.phase == "running" and self.ready else "disabled")
+        if self.on_state is not None:
+            self.on_state(self.phase, self.status.get())
 
     def start(self) -> None:
         if self.phase != "stopped":
@@ -91,12 +91,11 @@ class WatchWindow(tk.Toplevel):
         self.rows.clear()
         self.tree.delete(*self.tree.get_children())
         self.phase = "starting"
-        self.start_button.configure(state="disabled")
-        self.stop_button.configure(state="normal")
-        self.recursive_box.configure(state="disabled")
+        self.stop_detail = ""
         self.status.set("감시 시작 중…")
-        # Tk 객체를 작업 스레드에 넘기지 않는다.
-        self.session_thread = threading.Thread(target=run_session, args=(sources[:], targets[:], self.recursive.get(),
+        self.sync_controls()
+        # Source 하위 폴더의 파일도 기본으로 감시한다. Tk 객체는 작업 스레드에 넘기지 않는다.
+        self.session_thread = threading.Thread(target=run_session, args=(sources[:], targets[:], True,
                          self.stop_requested, self.notices), daemon=True, name="japa-watch-session")
         self.session_thread.start()
 
@@ -107,13 +106,15 @@ class WatchWindow(tk.Toplevel):
         if self.phase != "stopped":
             self.phase = "stopping"
             self.status.set("감시 종료 중…")
-        self.stop_button.configure(state="disabled")
+        self.sync_controls()
 
     def configuration_changed(self) -> None:
         self.stop()
         self.rows.clear()
         self.tree.delete(*self.tree.get_children())
-        self.status.set("폴더 설정이 변경되었습니다. 감시 종료 후 다시 시작하세요.")
+        self.stop_detail = "폴더 설정이 변경되었습니다. 폴더 감시하기를 다시 체크하세요."
+        self.status.set(self.stop_detail)
+        self.sync_controls()
 
     def poll(self) -> None:
         if self.closed:
@@ -130,12 +131,10 @@ class WatchWindow(tk.Toplevel):
             elif notice.kind == "stopped":
                 self.invalidate_review()
                 self.phase = "stopped"
-                self.start_button.configure(state="normal")
-                self.stop_button.configure(state="disabled")
-                self.recursive_box.configure(state="normal")
                 self.ready.clear()
-                self.status.set("감시 종료 · " + self.status.get())
+                self.status.set("감시 종료" + (" · " + self.stop_detail if self.stop_detail else ""))
             elif notice.kind == "error":
+                self.stop_detail = notice.message
                 self.status.set(notice.message)
             elif notice.kind == "ready" and self.phase == "running":
                 self.ready[key] = notice
@@ -152,6 +151,7 @@ class WatchWindow(tk.Toplevel):
                 self.ready.pop(key, None)
                 if key in self.rows:
                     self.tree.item(self.rows[key], values=(*key, notice.message))
+        self.sync_controls()
         if self.auto_review.get() and self.phase == "running":
             self.open_review(automatic=True)
         self.poll_id = self.after(100, self.poll)

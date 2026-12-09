@@ -87,7 +87,8 @@ def test_manual_preview_sends_displayed_payload_to_chosen_host_and_model(manual_
 
 def test_editing_paths_invalidates_approved_plan_and_delayed_response(manual_review, tmp_path):
     root, buttons, after, _, _ = manual_review
-    source, target = [w for w in descendants(root.children["manual"]) if isinstance(w, ttk.Entry)]
+    manual = root.children["page"].content.children["manual"]
+    source, target = [w for w in descendants(manual) if isinstance(w, ttk.Entry)]
     after.selection_set("item:1")
     buttons["선택 항목 승인"].invoke()
     assert buttons["승인 항목 실행"].instate(["!disabled"])
@@ -127,7 +128,8 @@ def test_reopened_plan_uses_selected_journal_and_removes_only_moved_rows(manual_
         pytest.skip(str(error))
     plan_path, log_path = tmp_path / "plan.json", tmp_path / "chosen.jsonl"
     planner.save_plan(plan, str(plan_path))
-    source, target = [w for w in descendants(root.children["manual"]) if isinstance(w, ttk.Entry)]
+    manual = root.children["page"].content.children["manual"]
+    source, target = [w for w in descendants(manual) if isinstance(w, ttk.Entry)]
     source.delete(0, "end")
     target.delete(0, "end")
     with patch("gui.filedialog.askopenfilename", return_value=str(plan_path)), patch(

@@ -53,10 +53,11 @@ def screen(tk_root, tmp_path):
 
 
 def test_auto_above_separator_manual_and_separate_values(screen):
-    automatic, separator, manual = screen.pack_slaves()[:3]
-    assert automatic is screen.children["automatic"]
+    content = screen.children["page"].content
+    automatic, separator, manual = content.pack_slaves()[:3]
+    assert automatic is content.children["automatic"]
     assert separator.winfo_class() == "TSeparator"
-    assert manual is screen.children["manual"]
+    assert manual is content.children["manual"]
     entries = [child for child in children(manual) if child.winfo_class() == "TEntry"]
     assert [entry.get() for entry in entries] == ["", ""]
     entries[0].insert(0, "manual source")
@@ -70,14 +71,15 @@ def test_auto_above_separator_manual_and_separate_values(screen):
 
 
 def test_main_checkbox_controls_monitor_and_list_has_no_settings(screen):
-    toggle = control(screen.children["automatic"], "폴더 감시하기")
+    automatic = screen.children["page"].content.children["automatic"]
+    toggle = control(automatic, "폴더 감시하기")
     toggle.invoke()
     watch = next(child for child in screen.winfo_children() if isinstance(child, WatchWindow))
     pump(screen, lambda: watch.phase == "running")
     assert toggle.instate(["selected"])
     assert watch.auto_review.get()
     assert watch.state() == "withdrawn"
-    control(screen.children["automatic"], "감지 파일 보기").invoke()
+    control(automatic, "감지 파일 보기").invoke()
     assert not any(child.winfo_class() == "TCheckbutton" for child in children(watch))
     toggle.invoke()
     assert not toggle.instate(["selected"])
@@ -93,7 +95,7 @@ def test_start_failure_unchecks_main_control(screen):
         notices.put(WatchNotice("error", message="감시 실패: 접근 불가"))
         notices.put(WatchNotice("stopped"))
     with patch("watch_panel.run_session", failure):
-        toggle = control(screen.children["automatic"], "폴더 감시하기")
+        toggle = control(screen.children["page"].content.children["automatic"], "폴더 감시하기")
         toggle.invoke()
         watch = next(child for child in screen.winfo_children() if isinstance(child, WatchWindow))
         pump(screen, lambda: watch.phase == "stopped")
@@ -102,7 +104,7 @@ def test_start_failure_unchecks_main_control(screen):
 
 
 def test_changing_defaults_stops_monitor_and_requires_check_again(screen):
-    automatic = screen.children["automatic"]
+    automatic = screen.children["page"].content.children["automatic"]
     toggle = control(automatic, "폴더 감시하기")
     toggle.invoke()
     watch = next(child for child in screen.winfo_children() if isinstance(child, WatchWindow))

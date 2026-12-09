@@ -28,7 +28,7 @@ def click_row(tree, item, *, state=0):
 
 
 def action_button(root, action):
-    return next((widget for widget in descendants(root.children["manual"])
+    return next((widget for widget in descendants(root.children["page"].content.children["manual"])
                  if isinstance(widget, ttk.Radiobutton) and widget.cget("value") == action), None)
 
 
@@ -63,7 +63,7 @@ def manual_review(tk_root, tmp_path):
         ):
             gui.launch(source_root=str(source), output_root=str(target))
             root.update()
-        widgets = list(descendants(root.children["manual"]))
+        widgets = list(descendants(root.children["page"].content.children["manual"]))
         buttons = {w.cget("text"): w for w in widgets if isinstance(w, ttk.Button)
                    and w.cget("text") not in {"폴더 선택", "폴더 미리보기"}}
         _, _, after, history = [w for w in widgets if isinstance(w, ttk.Treeview)]

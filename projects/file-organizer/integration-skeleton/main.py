@@ -32,6 +32,9 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gui", action="store_true", help="GUI 기본 화면 열기")
     mode.add_argument("--cli", nargs=2, metavar=("SOURCE", "OUTPUT"), help="CLI 연결 지점")
+    mode.add_argument("--plan", metavar="PLAN.json", help="Windows에서 계획 미리보기 후 실행")
+    mode.add_argument("--undo", metavar="JOB.jsonl", help="Windows에서 완료한 작업을 원복")
+    parser.add_argument("--journal", metavar="JOB.jsonl", help="새 작업 기록 경로 (--plan과 함께 사용)")
     parser.add_argument("--demo", action="store_true", help="Mock 데이터로 실행 (실제 파일 작업 없음)")
     parser.add_argument(
         "--modified-from", type=_scan_boundary, metavar="DATE_OR_UTC", help="수정일 시작 포함 (현지 날짜 또는 UTC 시각)"
@@ -41,6 +44,25 @@ def main() -> int:
     )
     parser.add_argument("--extensions", nargs="+", default=(), metavar="EXT", help="스캔할 파일 확장자 목록")
     args = parser.parse_args()
+    if bool(args.journal) != bool(args.plan):
+        parser.error("--plan과 --journal은 함께 지정해주세요.")
+    if args.plan or args.undo:
+        if args.demo:
+            parser.error("--demo는 실제 실행이나 원복과 함께 쓸 수 없습니다.")
+        try:
+            if args.plan:
+                from cli import run_plan
+
+                run_plan(args.plan, os.path.abspath(args.journal))
+            else:
+                from executor import rollback_job
+
+                entries = rollback_job(os.path.abspath(args.undo))
+                print(f"{len(entries)}건 원복했습니다.")
+            return 0
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError, EOFError) as error:
+            print(error)
+            return 1
     if args.demo and args.cli:
         parser.error("--demo는 고정 샘플을 사용합니다. --cli 경로 옵션을 빼주세요.")
     if not args.cli and (args.modified_from is not None or args.modified_to is not None or args.extensions):

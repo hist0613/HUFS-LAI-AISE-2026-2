@@ -163,20 +163,7 @@ def _output_directories(root: Path) -> list[str]:
         root = root.resolve(strict=True)
     except FileNotFoundError:
         return []
-    pending = [root]
-    directories = []
-    while pending:
-        with os.scandir(pending.pop()) as entries:
-            for entry in entries:
-                metadata = entry.stat(follow_symlinks=False)
-                if not stat.S_ISDIR(metadata.st_mode) or _is_link(metadata):
-                    continue
-                path = Path(entry.path)
-                relative = path.relative_to(root).as_posix()
-                if _is_relative_path(relative):
-                    directories.append(relative)
-                    pending.append(path)
-    return sorted(directories)
+    return _target_directories(str(root))
 
 
 def _relative_path(value: str) -> None:

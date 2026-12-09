@@ -1,2 +1,6 @@
 watchdog>=6,<8
 pywin32>=306; sys_platform == "win32"
+Pillow
+pypdfium2
+pypdf
+python-docx

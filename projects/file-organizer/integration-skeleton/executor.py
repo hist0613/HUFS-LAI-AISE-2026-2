@@ -160,7 +160,26 @@ def execute_plan(plan: Plan, journal_path: str, *, move_confirmed: bool = False)
         return []
     if plan["items"][0]["action"] == "move" and move_confirmed is not True:
         raise ValueError("실제 이동 동의가 필요합니다.")
+    validate_execution(plan, journal_path)
     return _commit(plan, _journal_path(plan, journal_path))
+
+
+def validate_execution(plan: Plan, journal_path: str) -> None:
+    """쓰기 없이 실행 조건을 미리 검사한다. 실제 실행에서는 잠금 안에서 다시 검사한다."""
+    safety.check_execution_support(plan)
+    path = _journal_path(plan, journal_path)
+    safety._validate_dirs(path.parent)
+    if not path.parent.is_dir():
+        raise ValueError("실행 기록의 부모 폴더가 존재해야 합니다.")
+    if os.path.lexists(path):
+        raise ValueError("실행 기록이 이미 있습니다. 기존 기록을 조회하거나 새 경로를 선택하세요.")
+    for _, file, src, dst in _items(plan):
+        state = src.lstat()
+        if not src.is_file() or src.is_symlink() or getattr(state, "st_file_attributes", 0) & 0x400:
+            raise ValueError(f"일반 원본 파일이 아닙니다: {src}")
+        _check_snapshot(file, state)
+        if os.path.lexists(dst):
+            raise ValueError(f"이미 사용 중인 목적지입니다. 다시 검토하세요: {dst}")
 
 
 def _commit(plan: Plan, path: Path, expected: dict | None = None) -> list[JournalEntry]:
@@ -245,6 +264,7 @@ def review_and_execute(plan: Plan, journal_path: str, confirm: Callable[[str], b
         return []
     for item in plan["items"]:
         item["approved"] = True
+    validate_execution(plan, journal_path)
     path = _journal_path(plan, journal_path)
     root = Path(plan["output_root"])
     preview_path = root.with_name(root.name + ".japa-" + uuid4().hex)
@@ -263,16 +283,27 @@ def review_and_execute(plan: Plan, journal_path: str, confirm: Callable[[str], b
 
 
 def resume_job(plan: Plan, journal_path: str, *, move_confirmed: bool = False) -> list[JournalEntry]:
-    """커밋 기록과 승인된 계획이 같으면 중복 실행하지 않는다."""
+    """기존 커밋은 조회만 한다. 기록 없는 작업은 새로 승인된 계획만 실행한다."""
     safety.validate_plan(plan)
     path = _journal_path(plan, journal_path)
     if not os.path.lexists(path):
+        if not any(item["approved"] for item in plan["items"]):
+            raise ValueError("실행 기록이 없습니다. 계획을 다시 검토하고 항목을 승인하세요.")
         return execute_plan(plan, journal_path, move_confirmed=move_confirmed)
-    entries = [e for e in journal.read_entries(str(path)) if e["status"] == "COMMITTED"]
+    history = journal.read_entries(str(path))
+    if any(e["status"] == "ROLLED_BACK" for e in history):
+        raise ValueError("이미 되돌린 작업입니다. 새 계획을 검토하세요.")
+    entries = [e for e in history if e["status"] == "COMMITTED"]
     actual = [
         (e["plan_id"], e["file_id"], e["action"], Path(e["src_abs_path"]), Path(e["dst_abs_path"])) for e in entries
     ]
-    proposed = [(i["plan_id"], i["file_id"], i["action"], s, d) for i, _, s, d in _items(plan)]
+    compared = deepcopy(plan)
+    if not any(item["approved"] for item in compared["items"]):
+        # load_plan은 승인을 초기화한다. 기록의 항목만 비교하며 이 분기에서는 실행하지 않는다.
+        committed_ids = {entry["plan_id"] for entry in entries}
+        for item in compared["items"]:
+            item["approved"] = item["plan_id"] in committed_ids
+    proposed = [(i["plan_id"], i["file_id"], i["action"], s, d) for i, _, s, d in _items(compared)]
     if actual != proposed:
         raise ValueError("기존 기록과 승인된 계획이 다릅니다.")
     return []

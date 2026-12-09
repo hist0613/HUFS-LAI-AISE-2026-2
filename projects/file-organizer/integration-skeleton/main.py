@@ -98,7 +98,8 @@ def main() -> int:
                 print("감시 승인 창을 표시할 데스크톱 환경이 필요합니다.")
                 return 1
             from gui import launch
-            launch(background=args.background, session=session)
+            launch(background=args.background, session=session, source_root=args.source,
+                   output_root=args.output, auto_scan=args.auto_scan)
         except (OSError, ValueError, RuntimeError) as error:
             print(f"프로그램 실행 실패: {error}")
             return 1

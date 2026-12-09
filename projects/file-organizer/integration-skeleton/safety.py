@@ -28,9 +28,10 @@ def relative_parts(value: str) -> list[str]:
 
 
 def local_path(value: str) -> Path:
-    txf.require_windows()
-    path = PureWindowsPath(value)
-    if not path.is_absolute() or len(path.drive) != 2 or not path.drive[0].isalpha():
+    # 경로 검토는 실행 엔진/pywin32가 없어도 가능해야 한다.
+    path = Path(value)
+    if not path.is_absolute() or (os.name == "nt" and
+            (len(path.drive) != 2 or not path.drive[0].isalpha())):
         raise ValueError(f"로컬 드라이브의 절대 경로가 필요합니다: {value!r}")
     for part in path.parts[1:]:
         relative_parts(part)
@@ -39,7 +40,8 @@ def local_path(value: str) -> Path:
 
 def _validate_dirs(path: Path) -> None:
     for parent in (*reversed(path.parents), path):
-        if os.path.lexists(parent) and (parent.lstat().st_file_attributes & 0x400 or not parent.is_dir()):
+        if os.path.lexists(parent) and (parent.is_symlink() or
+                getattr(parent.lstat(), "st_file_attributes", 0) & 0x400 or not parent.is_dir()):
             raise ValueError(f"경로가 링크 또는 일반 파일을 지납니다: {parent}")
 
 
@@ -52,8 +54,14 @@ def validate_roots(source_root: str, output_root: str) -> None:
     a, b = source.resolve(), output.resolve()
     if a.is_relative_to(b) or b.is_relative_to(a):
         raise ValueError("원본과 결과 폴더가 겹칩니다.")
-    for root in (source, output):
-        txf.check_volume(root)
+
+
+def check_execution_support(plan: Plan) -> None:
+    """읽기 전용 실행 환경 검사. 분류/계획 검토의 선행 조건으로 쓰지 않는다."""
+    txf.require_windows()
+    validate_plan(plan)
+    for root in (plan["source_root"], plan["output_root"]):
+        txf.check_volume(local_path(root))
 
 
 def validate_plan(plan: Plan) -> None:
@@ -70,7 +78,7 @@ def _validate_plan(plan: Plan) -> None:
     if not isinstance(plan["files"], list) or not isinstance(plan["items"], list):
         raise ValueError("계획의 파일과 항목은 목록이어야 합니다.")
     for file in plan["files"]:
-        path = PureWindowsPath(*relative_parts(file["rel_path"]))
+        path = Path(*relative_parts(file["rel_path"]))
         _validate_dirs((source / path).parent)
         fid = file["file_id"]
         if (

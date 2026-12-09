@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from auto_review import AutoReview
 from executor import MOVE_WARNING
+from models import ExecutionResult
 
 
 def perform(outbox: queue.Queue, name: str, operation: Callable[[], object]) -> None:
@@ -23,11 +24,13 @@ def perform(outbox: queue.Queue, name: str, operation: Callable[[], object]) -> 
 
 
 class ReviewWindow(tk.Toplevel):
-    def __init__(self, parent: tk.Misc, review: AutoReview) -> None:
+    def __init__(self, parent: tk.Misc, review: AutoReview, *,
+                 on_results: Callable[[list[ExecutionResult]], None] | None = None) -> None:
         super().__init__(parent)
         self.title("신규 파일 분류 · 전송 동의 및 정리 계획 검토")
         self.geometry("1050x720")
         self.review = review
+        self.on_results = on_results
         self.outbox = queue.Queue()
         self.closed, self.busy = False, False
         self.stage = "preparing"
@@ -54,6 +57,7 @@ class ReviewWindow(tk.Toplevel):
         self.payload.pack(fill="x", padx=10)
         self.send_button = ttk.Button(self, text="위 내용을 이 서버에 전송하는 데 동의하고 분류", command=self.send)
         self.send_button.pack(pady=6)
+        ttk.Label(self, textvariable=self.status, wraplength=1000).pack(fill="x", padx=10, pady=5)
         comparison = ttk.Frame(self)
         comparison.pack(fill="both", expand=True, padx=10)
         trees = []
@@ -72,6 +76,7 @@ class ReviewWindow(tk.Toplevel):
         self.reason = tk.StringVar(self, value="항목을 선택하면 분류 이유가 표시됩니다.")
         ttk.Label(self, textvariable=self.reason, wraplength=1000).pack(fill="x", padx=10, pady=4)
         controls = ttk.Frame(self)
+        self.controls = controls
         controls.pack(pady=5)
         self.approve_button = ttk.Button(controls, text="선택 항목 승인", command=lambda: self.approve(True))
         self.exclude_button = ttk.Button(controls, text="선택 항목 제외", command=lambda: self.approve(False))
@@ -80,7 +85,16 @@ class ReviewWindow(tk.Toplevel):
         for button in (self.approve_button, self.exclude_button, self.edit_button, self.execute_button):
             button.pack(side="left", padx=3)
         ttk.Button(controls, text="거절 / 닫기", command=self.close).pack(side="left", padx=3)
-        ttk.Label(self, textvariable=self.status, wraplength=1000).pack(fill="x", padx=10, pady=5)
+        self.results_box = ttk.LabelFrame(self, text="Target별 실행 결과 · 성공한 작업은 각각 되돌릴 수 있습니다")
+        self.results_tree = ttk.Treeview(self.results_box, columns=("target", "status", "journal"),
+                                        show="headings", height=3, selectmode="browse")
+        for key, label in (("target", "Target"), ("status", "결과"), ("journal", "실행 기록 경로")):
+            self.results_tree.heading(key, text=label)
+        self.results_tree.column("status", width=90, stretch=False)
+        self.results_tree.pack(fill="x")
+        self.rollback_button = ttk.Button(self.results_box, text="선택한 성공 작업 되돌리기", command=self.rollback)
+        self.rollback_button.pack(anchor="w", pady=3)
+        self.results_tree.bind("<<TreeviewSelect>>", lambda event: self.buttons())
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Destroy>", self.on_destroy)
         self.poll_id = self.after(100, self.poll)
@@ -92,6 +106,12 @@ class ReviewWindow(tk.Toplevel):
         state = "normal" if valid and self.stage == "review" and not self.review.attempted else "disabled"
         for button in (self.approve_button, self.exclude_button, self.edit_button, self.execute_button):
             button.configure(state=state)
+        if self.review.execution_error:
+            self.execute_button.configure(state="disabled")
+        selection = self.results_tree.selection()
+        can_undo = (not self.busy and selection and
+                    self.review.results[int(selection[0])]["status"] == "COMMITTED")
+        self.rollback_button.configure(state="normal" if can_undo else "disabled")
         for entry in self.inputs:
             entry.configure(state="normal" if self.stage == "consent" and not self.busy else "disabled")
         self.mode_box.configure(state="readonly" if self.stage == "consent" and not self.busy else "disabled")
@@ -181,6 +201,9 @@ class ReviewWindow(tk.Toplevel):
     def execute(self) -> None:
         if self.busy or self.stage != "review" or self.review.attempted:
             return
+        if self.review.execution_error:
+            self.status.set("분류 완료 · 실행 불가: " + self.review.execution_error)
+            return
         count = sum(item["approved"] is True for plan in self.review.plans for item in plan["items"])
         if not count:
             self.status.set("실행할 항목을 먼저 승인하세요.")
@@ -194,6 +217,33 @@ class ReviewWindow(tk.Toplevel):
             self.status.set("승인 항목을 재검증하고 실행하는 중입니다…")
             self.submit("execute", partial(self.review.execute, directory, move_confirmed=moving))
 
+    def render_results(self) -> None:
+        if not self.review.results:
+            return
+        selected = self.results_tree.selection()
+        self.results_tree.delete(*self.results_tree.get_children())
+        labels = {"COMMITTED": "성공", "FAILED": "실패", "NOT_STARTED": "미실행", "ROLLED_BACK": "되돌림"}
+        for index, result in enumerate(self.review.results):
+            self.results_tree.insert("", "end", iid=str(index), values=(result["output_root"],
+                                     labels[result["status"]], result["journal_path"]))
+        if selected and self.results_tree.exists(selected[0]):
+            self.results_tree.selection_set(selected[0])
+        self.results_box.pack(fill="x", padx=10, pady=5, before=self.controls)
+        if self.on_results is not None:
+            self.on_results(self.review.results)
+
+    def rollback(self) -> None:
+        selected = self.results_tree.selection()
+        if self.busy or not selected:
+            return
+        index = int(selected[0])
+        result = self.review.results[index]
+        if result["status"] != "COMMITTED":
+            return
+        if messagebox.askyesno("작업 되돌리기", f"이 Target의 성공한 작업을 되돌릴까요?\n{result['output_root']}", parent=self):
+            self.status.set("실행 기록과 파일을 확인하고 되돌리는 중입니다…")
+            self.submit("rollback", partial(self.review.rollback, index))
+
     def poll(self) -> None:
         if self.closed:
             return
@@ -203,7 +253,9 @@ class ReviewWindow(tk.Toplevel):
             pass
         else:
             self.busy = False
-            if self.review.cancelled.is_set():
+            if name in ("execute", "rollback"):
+                self.render_results()
+            if self.review.cancelled.is_set() and name not in ("execute", "rollback"):
                 self.stage = "invalid"
                 self.status.set("파일·설정 변경 또는 감시 종료로 무효화되었습니다. 다시 검토하세요.")
             elif error is not None:
@@ -211,7 +263,7 @@ class ReviewWindow(tk.Toplevel):
                                  else "처리 실패: ") + str(error))
                 if self.review.attempted:
                     self.stage = "failed"
-                    self.status.set(self.status.get() + " 일부 항목이 처리되었을 수 있습니다. 실행 기록을 확인하세요.")
+                    self.status.set(self.status.get() + " Target별 결과와 기록 경로를 확인하세요. 성공한 작업은 유지됩니다.")
                 elif name not in ("edit", "execute"):
                     self.stage = "failed"
                 self.render()
@@ -230,9 +282,13 @@ class ReviewWindow(tk.Toplevel):
                 self.stage = "review"
                 self.render()
                 self.status.set(f"모든 항목은 미승인 상태입니다. 분류 보류 {len(self.review.pending)}개. 목적지를 확인하세요.")
+                if self.review.execution_error:
+                    self.status.set(self.status.get() + " 실행 불가: " + self.review.execution_error)
             elif name == "execute":
                 self.stage = "done"
                 self.status.set("실행 결과: " + (", ".join(entry["status"] for entry in result) or "반환된 실행 기록이 없습니다"))
+            elif name == "rollback":
+                self.status.set("선택한 Target의 작업을 되돌렸습니다. 다른 Target의 작업은 유지됩니다.")
             self.buttons()
         self.poll_id = self.after(100, self.poll)
 

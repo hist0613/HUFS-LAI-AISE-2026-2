@@ -11,6 +11,7 @@ from watch_monitor import FileMonitor, WatchNotice
 from auto_review import AutoReview
 from auto_preview import ReviewWindow
 from ui_tooltip import Tooltip
+from models import ExecutionResult
 
 
 def run_session(sources: list[str], targets: list[str], recursive: bool,
@@ -43,12 +44,14 @@ def run_session(sources: list[str], targets: list[str], recursive: bool,
 
 class WatchWindow(tk.Toplevel):
     def __init__(self, parent: tk.Misc, configuration: Callable[[], tuple[list[str], list[str]]], *,
-                 on_state: Callable[[str, str], None] | None = None) -> None:
+                 on_state: Callable[[str, str], None] | None = None,
+                 on_results: Callable[[list[ExecutionResult]], None] | None = None) -> None:
         super().__init__(parent)
         self.title("감지된 파일")
         self.geometry("850x450")
         self.configuration = configuration
         self.on_state = on_state
+        self.on_results = on_results
         self.phase = "stopped"
         self.stop_detail = ""
         self.closed = False
@@ -185,7 +188,7 @@ class WatchWindow(tk.Toplevel):
             self.status.set(str(error))
             return
         self.handled.update(((notice.source_root, notice.rel_path), notice.signature) for notice in batch)
-        self.review_window = ReviewWindow(self, review)
+        self.review_window = ReviewWindow(self, review, on_results=self.on_results)
 
     def shutdown(self) -> None:
         if not self.closed:

@@ -328,8 +328,8 @@ class RunCliTests(unittest.TestCase):
         self.assertIn("일부 작업", out)
 
     def test_resume_job_and_history_rollback_with_conflict(self):
-        with patch("safety.validate_roots"), patch("planner.load_plan", return_value=make_plan()), patch(
-            "journal.read_entries", return_value=[make_entry("PENDING")]
+        with patch("safety.validate_roots"), patch("os.path.lexists", return_value=True), patch("planner.load_plan", return_value=make_plan(approved=False)), patch(
+            "journal.read_entries", return_value=[make_entry("COMMITTED")]
         ), patch("executor.resume_job", return_value=[make_entry("COMMITTED")]) as mock_resume, patch(
             "builtins.input", side_effect=["3", "/tmp/plan.json", "/tmp/job.jsonl"]
         ), patch("sys.stdout", new_callable=io.StringIO):

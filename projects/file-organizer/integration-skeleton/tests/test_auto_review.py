@@ -31,7 +31,8 @@ class AutoReviewTests(unittest.TestCase):
                       "target_rel_path": f"docs/{name}", "reason": "자료"}
                      for index, name in enumerate(("a.pdf", "b.pdf"), 1)]
         self.mocks = {}
-        for name in ("safety.validate_roots", "safety.validate_plan", "safety.check_symlink_permission", "executor.execute_plan"):
+        for name in ("safety.validate_roots", "safety.validate_plan", "safety.check_execution_support",
+                     "safety.check_symlink_permission", "executor.validate_execution", "executor.execute_plan"):
             patcher = patch(name)
             self.mocks[name] = patcher.start()
             self.addCleanup(patcher.stop)

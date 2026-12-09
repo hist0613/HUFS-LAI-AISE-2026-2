@@ -11,7 +11,7 @@ import safety
 import scanner
 import target_request
 import workflow
-from models import Action, JournalEntry, Plan
+from models import Action, ExecutionResult, JournalEntry, Plan
 from watch_monitor import WatchNotice, fingerprint
 
 
@@ -35,6 +35,8 @@ class AutoReview:
         self.attempted = False
         self.finished = False
         self.action: Action = "symlink"
+        self.execution_error = ""
+        self.results: list[ExecutionResult] = []
 
     def check_files(self, file_ids: set[str] | None = None) -> None:
         if self.cancelled.is_set():
@@ -71,6 +73,15 @@ class AutoReview:
             reviewed_targets=self.mapping, action=action, endpoint=endpoint, model=model, cancelled=self.cancelled)
         self.check_files()
         self.plans, self.pending, self.action = plans, pending, action
+        self.check_execution_support()
+
+    def check_execution_support(self) -> None:
+        self.execution_error = ""
+        try:
+            for plan in self.plans:
+                safety.check_execution_support(plan)
+        except (OSError, ValueError, RuntimeError) as error:
+            self.execution_error = str(error)
 
     def approve(self, positions: list[tuple[int, int]], approved: bool) -> None:
         if self.cancelled.is_set() or self.attempted or self.finished:
@@ -96,6 +107,7 @@ class AutoReview:
         for current in self.plans:
             for item in current["items"]:
                 item["approved"] = False
+        self.check_execution_support()
 
     def execute(self, journal_dir: str, *, move_confirmed: bool = False) -> list[JournalEntry]:
         # 승인 버튼의 중복 클릭이나 다른 호출 경로에서도 한 번만 실행한다.
@@ -121,23 +133,49 @@ class AutoReview:
             if before != after:
                 self.plans = checked
                 raise ValueError("목적지 충돌 상태가 변경되었습니다. 새 경로를 확인하고 다시 승인하세요")
-            if self.action == "symlink":
-                for index, items in selected:
-                    if items:
-                        safety.check_symlink_permission(self.plans[index]["output_root"])
-            entries: list[JournalEntry] = []
             job_id = uuid.uuid4().hex
+            jobs = []
             for index, items in selected:
                 if not items:
                     continue
-                self.check_files({item["file_id"] for item in items})
                 plan = copy.deepcopy(self.plans[index])
                 plan["items"] = copy.deepcopy(items)
                 ids = {item["file_id"] for item in items}
                 plan["files"] = [file for file in plan["files"] if file["file_id"] in ids]
-                safety.validate_plan(plan)
-                self.attempted = True  # 부분 실행 오류가 나도 같은 검토 창에서는 재실행하지 않는다.
-                entries.extend(executor.execute_plan(plan, str(directory / f"japa-{job_id}-{index}.jsonl"),
-                                                     move_confirmed=move_confirmed))
+                jobs.append((plan, str(directory / f"japa-{job_id}-{index}.jsonl")))
+            # 알려진 실행 조건을 모든 Target에 대해 먼저 검사한다. 원자성은 Plan별이다.
+            for plan, path in jobs:
+                executor.validate_execution(plan, path)
+                if self.action == "symlink":
+                    safety.check_symlink_permission(plan["output_root"])
+            self.results = [ExecutionResult(output_root=plan["output_root"], journal_path=path,
+                                           job_id="", status="NOT_STARTED", entries=[], message="")
+                            for plan, path in jobs]
+            entries: list[JournalEntry] = []
+            for (plan, path), result in zip(jobs, self.results):
+                try:
+                    self.check_files({file["file_id"] for file in plan["files"]})
+                    self.attempted = True
+                    committed = executor.execute_plan(plan, path, move_confirmed=move_confirmed)
+                except Exception as error:
+                    result["status"], result["message"] = "FAILED", str(error)
+                    raise
+                result.update(status="COMMITTED", entries=committed,
+                              job_id=committed[0].get("job_id", "") if committed else "")
+                entries.extend(committed)
             self.finished = True
+            return entries
+
+    def rollback(self, index: int) -> list[JournalEntry]:
+        """성공한 Target의 기록만 기존 원복 엔진에 전달한다."""
+        with self.lock:
+            result = self.results[index]
+            if result["status"] != "COMMITTED":
+                raise ValueError("성공한 작업만 되돌릴 수 있습니다.")
+            try:
+                entries = executor.rollback_job(result["journal_path"])
+            except Exception as error:
+                result["message"] = str(error)
+                raise
+            result.update(status="ROLLED_BACK", entries=result["entries"] + entries, message="")
             return entries

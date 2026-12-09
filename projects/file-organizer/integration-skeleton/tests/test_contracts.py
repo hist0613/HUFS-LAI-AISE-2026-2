@@ -212,15 +212,16 @@ class ContractTests(unittest.TestCase):
             self.assertEqual((output / "보고서.pdf").read_bytes(), b"existing")
             self.assertEqual(list(output.iterdir()), [output / "보고서.pdf"])
 
-    def test_stubs_never_claim_to_have_processed_files(self):
+    def test_invalid_paths_cannot_reach_transaction_or_claim_success(self):
         plan = sample_plan()
-        for function, args in (
-            (executor.execute_plan, (plan, "C:/Output/job.jsonl")),
-            (executor.resume_job, (plan, "C:/Output/job.jsonl")),
-            (executor.rollback_job, ("C:/Output/job.jsonl",)),
-        ):
-            with self.subTest(function=function.__name__):
-                with self.assertRaises(NotImplementedError):
+        plan["source_root"] = "relative/source"
+        with patch("txf.transaction", side_effect=AssertionError("must not start transaction")):
+            for function, args in (
+                (executor.execute_plan, (plan, "C:/Output/job.jsonl")),
+                (executor.resume_job, (plan, "C:/Output/job.jsonl")),
+                (executor.rollback_job, ("relative/job.jsonl",)),
+            ):
+                with self.subTest(function=function.__name__), self.assertRaises(ValueError):
                     function(*args)
 
 

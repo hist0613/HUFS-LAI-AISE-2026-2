@@ -53,7 +53,7 @@ def screen(tk_root, tmp_path):
 
 
 def test_auto_above_separator_manual_and_separate_values(screen):
-    automatic, separator, manual = screen.pack_slaves()
+    automatic, separator, manual = screen.pack_slaves()[:3]
     assert automatic is screen.children["automatic"]
     assert separator.winfo_class() == "TSeparator"
     assert manual is screen.children["manual"]
@@ -66,7 +66,7 @@ def test_auto_above_separator_manual_and_separate_values(screen):
         saved = dialog.call_args.args[3]
         saved(["changed source"], ["changed target"])
     assert [entry.get() for entry in entries] == ["manual source", "manual target"]
-    assert str(control(manual, "파일 탐색").cget("state")) == "disabled"
+    assert str(control(manual, "파일 탐색").cget("state")) == "normal"
 
 
 def test_main_checkbox_controls_monitor_and_list_has_no_settings(screen):

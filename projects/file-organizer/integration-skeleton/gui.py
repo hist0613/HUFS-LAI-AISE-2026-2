@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
@@ -17,7 +18,7 @@ import safety
 import scanner
 import workflow
 from folder_preview import show_folder_preview
-from models import Action, Excerpt, JournalEntry, LLMRequest, Plan, ScannedFile
+from models import Action, ExecutionResult, Excerpt, JournalEntry, LLMRequest, Plan, ScannedFile
 from replay import read_replay_entries, replay_steps, show_replay
 
 
@@ -27,6 +28,8 @@ def _default_state() -> dict[str, Any]:
         "files": [],
         "plan": None,
         "entries": [],
+        "jobs": [],
+        "execution_error": "",
         "max_depth": None,
         "exclude_dirs": (),
         "action": "symlink",
@@ -211,6 +214,26 @@ def on_preview(source_root: str, output_root: str) -> None:
         endpoint=_STATE["endpoint"],
         model=_STATE["model"],
     )
+    _STATE["execution_error"] = execution_error(_STATE["plan"])
+    _STATE["last_notice"] = ("분류 완료 · 실행 불가: " + _STATE["execution_error"]
+                             if _STATE["execution_error"] else "분류 완료. 실행할 항목을 승인하세요.")
+
+
+def execution_error(plan: Plan) -> str:
+    """실행 환경 문제를 분류 실패로 처리하지 않고 별도로 표시한다."""
+    try:
+        safety.check_execution_support(plan)
+    except (OSError, ValueError, RuntimeError) as error:
+        return str(error)
+    return ""
+
+
+def record_execution_results(results: list[ExecutionResult]) -> None:
+    """자동 검토 창이 닫혀도 이번 세션의 Target별 기록 경로를 유지한다."""
+    jobs = {job["journal_path"]: job for job in _STATE["jobs"]}
+    for result in results:
+        jobs[result["journal_path"]] = copy.deepcopy(result)
+    _STATE["jobs"] = list(jobs.values())
 
 
 def toggle_item_approval(plan_id: str) -> bool:
@@ -238,6 +261,7 @@ def edit_item_target(plan_id: str, new_target_rel_path: str) -> Plan:
             for prepared_item in prepared["items"]:
                 prepared_item["approved"] = False
             _STATE["plan"] = prepared
+            _STATE["execution_error"] = execution_error(prepared)
             return prepared
     raise ValueError(f"찾을 수 없는 plan_id입니다: {plan_id}")
 
@@ -257,6 +281,7 @@ def load_saved_plan(path: str) -> Plan:
     for item in prepared["items"]:
         item["approved"] = False
     _STATE["plan"] = prepared
+    _STATE["execution_error"] = execution_error(prepared)
     return prepared
 
 
@@ -292,7 +317,7 @@ def on_execute() -> None:
         entries = executor.execute_plan(plan, journal_path, move_confirmed=move_confirmed)
     except (ValueError, OSError) as error:
         _STATE["last_notice"] = (
-            f"실행 중 오류({error}). 일부 작업이 수행되었을 수 있습니다. 기록 경로: {journal_path}"
+            f"실행 실패({error}). 이 계획은 TxF 단위로 처리됩니다. 완료 여부는 기록을 확인하세요: {journal_path}"
         )
         raise
     _STATE["entries"] = entries
@@ -306,7 +331,7 @@ def on_history() -> None:
     entries = journal.read_entries(journal_path)
     _STATE["entries"] = entries
     if any(entry["status"] == "PENDING" for entry in entries):
-        _STATE["last_notice"] = "중단된 PENDING 작업이 있습니다. 재개(resume)를 진행하세요."
+        _STATE["last_notice"] = "완료되지 않은 상태의 기록입니다. 현재 TxF 기록인지 확인하세요. 자동 재개하지 않습니다."
     else:
         _STATE["last_notice"] = f"이력 {len(entries)}건을 조회했습니다."
 
@@ -323,19 +348,20 @@ def on_replay(parent: tk.Misc) -> None:
 
 
 def resume_interrupted_job(plan_path: str, journal_path: str) -> list[JournalEntry]:
-    """저장 계획과 기존 기록으로 중단된 작업을 재개한다."""
+    """커밋된 작업은 조회만 하고, 기록 없는 작업은 미승인 계획으로 다시 연다."""
     loaded = planner.load_plan(str(Path(plan_path).resolve()))
     resolved_journal = _require_journal_path(journal_path)
-    move_confirmed = False
-    if any(item["action"] == "move" for item in loaded["items"]):
-        cb = _STATE["confirm_callback"]
-        if cb is None or not cb(executor.MOVE_WARNING):
-            _STATE["last_notice"] = "move 작업 재개가 취소되었습니다."
-            return []
-        move_confirmed = True
-    entries = executor.resume_job(loaded, resolved_journal, move_confirmed=move_confirmed)
+    _STATE["journal_path"] = resolved_journal
+    if not os.path.lexists(resolved_journal):
+        _STATE["plan"] = workflow.prepare_review(loaded)
+        _STATE["execution_error"] = execution_error(_STATE["plan"])
+        _STATE["last_notice"] = "커밋 기록이 없습니다. 계획을 다시 검토하고 항목을 승인한 뒤 실행하세요."
+        return []
+    # 불러온 계획은 미승인이다. 기존 기록과 비교만 하며 파일을 다시 이동하지 않는다.
+    executor.resume_job(loaded, resolved_journal)
+    entries = journal.read_entries(resolved_journal)
     _STATE["entries"] = entries
-    _STATE["last_notice"] = f"재개 완료: {len(entries)}건"
+    _STATE["last_notice"] = f"이미 완료된 작업 {len(entries)}건을 확인했습니다. 중복 실행하지 않습니다."
     return entries
 
 
@@ -344,6 +370,9 @@ def on_rollback() -> None:
     journal_path = _require_journal_path()
     entries = executor.rollback_job(journal_path)
     _STATE["entries"] = entries
+    for job in _STATE["jobs"]:
+        if job["journal_path"] == journal_path:
+            job.update(status="ROLLED_BACK", entries=job["entries"] + entries, message="")
     if any(entry["status"] == "CONFLICT" for entry in entries):
         _STATE["last_notice"] = "원복 중 외부 변경(CONFLICT) 항목이 발견되어 보존했습니다."
     else:
@@ -380,6 +409,7 @@ def _connect_live_gui(
             tree.delete(row)
 
     def refresh() -> None:
+        selected_history = history.selection()
         for tree in (files_view, before, after, history):
             clear(tree)
         dir_nodes: dict[str, str] = {"": ""}
@@ -415,8 +445,15 @@ def _connect_live_gui(
                     parent_iid = after_dirs[folder_rel]
                 mark = "☑ " if item["approved"] else "☐ "
                 after.insert(parent_iid, "end", iid=f"item:{item['plan_id']}", text=mark + parts[-1])
+        for index, job in enumerate(_STATE["jobs"]):
+            history.insert("", "end", iid=f"job:{index}", values=(job["status"],
+                           f"{job['output_root']} | {job['journal_path']} | {job['message']}"))
         for entry in _STATE["entries"]:
             history.insert("", "end", values=(entry["status"], f"{entry['file_id']} {entry['message']}"))
+        if selected_history and history.exists(selected_history[0]):
+            history.selection_set(selected_history[0])
+        buttons["승인 항목 실행"].configure(state="normal" if plan and
+            any(item["approved"] for item in plan["items"]) and not _STATE["execution_error"] else "disabled")
         if _STATE["last_notice"]:
             status_var.set(_STATE["last_notice"])
 
@@ -455,7 +492,42 @@ def _connect_live_gui(
         if not _STATE["journal_path"]:
             chosen = filedialog.asksaveasfilename(parent=root, defaultextension=".jsonl")
             if chosen:
-                configure_options(journal_path=chosen)
+                _STATE["journal_path"] = chosen
+
+    def choose_history() -> bool:
+        selected = history.selection()
+        if selected and selected[0].startswith("job:"):
+            job = _STATE["jobs"][int(selected[0][4:])]
+            if job["status"] not in ("COMMITTED", "ROLLED_BACK"):
+                raise ValueError("성공한 커밋 기록이 없는 작업입니다.")
+            _STATE["journal_path"] = job["journal_path"]
+            return True
+        chosen = filedialog.askopenfilename(parent=root, title="조회하거나 되돌릴 실행 기록", filetypes=[("실행 기록", "*.jsonl")])
+        if chosen:
+            _STATE["journal_path"] = chosen
+        return bool(chosen)
+
+    def show_history() -> None:
+        if choose_history():
+            on_history()
+            refresh()
+
+    def undo_history() -> None:
+        if choose_history() and messagebox.askyesno("작업 되돌리기", "선택한 기록의 작업을 되돌릴까요?", parent=root):
+            on_rollback()
+            refresh()
+
+    def reopen_plan() -> None:
+        plan_path = filedialog.askopenfilename(parent=root, title="재검토할 저장 계획", filetypes=[("계획", "*.json")])
+        if not plan_path:
+            return
+        log_path = filedialog.asksaveasfilename(parent=root, title="기존 실행 기록 또는 새 기록 경로", defaultextension=".jsonl")
+        if log_path:
+            resume_interrupted_job(plan_path, log_path)
+            refresh()
+
+    ttk.Button(root, text="저장 계획 재검토 / 완료 확인", command=lambda: invoke(reopen_plan)).pack(anchor="e", padx=10)
+    root.bind("<<ExecutionResults>>", lambda event: refresh(), add="+")
 
     files_view.bind("<Double-1>", on_files_double_click)
     after.bind("<Double-1>", on_after_double_click)
@@ -465,10 +537,11 @@ def _connect_live_gui(
         ("파일 탐색", lambda: (on_scan(source.get()), refresh())),
         ("계획 미리보기", lambda: (on_preview(source.get(), output.get()), refresh())),
         ("승인 항목 실행", lambda: (ensure_journal(), on_execute(), refresh())),
-        ("실행 이력", lambda: (ensure_journal(), on_history(), refresh())),
-        ("선택 이력 되돌리기", lambda: (ensure_journal(), on_rollback(), refresh())),
+        ("실행 이력", show_history),
+        ("선택 이력 되돌리기", undo_history),
     ):
-        buttons[text].configure(command=lambda fn=callback: invoke(fn))
+        buttons[text].configure(command=lambda fn=callback: invoke(fn), state="normal")
+    refresh()
     if auto_scan and source.get().strip():
         root.after(0, lambda: invoke(lambda: (on_scan(source.get()), refresh())))
 
@@ -555,11 +628,15 @@ def launch(
             nonlocal watch_window
             if watch_window is None or not watch_window.winfo_exists():
                 watch_window = WatchWindow(root, lambda: (configured_sources[:], configured_targets[:]),
-                                           on_state=sync_watch)
+                                           on_state=sync_watch, on_results=receive_results)
                 watch_window.auto_review.set(True)
                 watch_window.protocol("WM_DELETE_WINDOW", watch_window.withdraw)
                 watch_window.withdraw()
             return watch_window
+
+        def receive_results(results: list[ExecutionResult]) -> None:
+            record_execution_results(results)
+            root.event_generate("<<ExecutionResults>>", when="tail")
 
         def toggle_watch() -> None:
             watch = ensure_watch()

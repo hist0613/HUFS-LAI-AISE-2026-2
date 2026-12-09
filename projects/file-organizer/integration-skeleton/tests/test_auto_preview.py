@@ -34,7 +34,8 @@ class AutoPreviewTests(unittest.TestCase):
         self.notice = WatchNotice("ready", str(self.source), path.name, file, signature=fingerprint(metadata))
         self.review = AutoReview([self.notice], [str(self.target)])
         self.mocks = {}
-        for name in ("safety.validate_roots", "safety.validate_plan", "safety.check_symlink_permission", "executor.execute_plan"):
+        for name in ("safety.validate_roots", "safety.validate_plan", "safety.check_execution_support",
+                     "safety.check_symlink_permission", "executor.validate_execution", "executor.execute_plan"):
             patcher = patch(name)
             self.mocks[name] = patcher.start()
             self.addCleanup(patcher.stop)
@@ -86,6 +87,44 @@ class AutoPreviewTests(unittest.TestCase):
         self.assertIn("테스트 분류", self.window.reason.get())
         self.assertFalse(self.review.plans[0]["items"][0]["approved"])
         self.mocks["executor.execute_plan"].assert_not_called()
+
+    def test_execution_environment_error_does_not_hide_classification(self):
+        self.mocks["safety.check_execution_support"].side_effect = RuntimeError("pywin32 missing")
+        self.classify()
+        self.api.assert_called_once()
+        self.assertEqual(len(self.window.positions), 1)
+        self.assertIn("pywin32 missing", self.window.status.get())
+        self.assertEqual(str(self.window.execute_button.cget("state")), "disabled")
+
+    def test_partial_failure_publishes_results_and_allows_successful_target_undo(self):
+        self.classify()
+        self.select_item()
+        self.window.approve(True)
+        snapshots = []
+        self.window.on_results = lambda rows: snapshots.append([row["status"] for row in rows])
+        def failed_batch(*args, **kwargs):
+            self.review.attempted = True
+            self.review.results = [dict(output_root=str(self.target), journal_path=str(self.directory / "first.jsonl"),
+                                        job_id="job1", status="COMMITTED", entries=[], message=""),
+                                   dict(output_root=str(self.directory / "second"), journal_path=str(self.directory / "second.jsonl"),
+                                        job_id="", status="FAILED", entries=[], message="locked")]
+            raise OSError("second target locked")
+        with patch.object(self.review, "execute", side_effect=failed_batch), patch(
+            "auto_preview.messagebox.askyesno", return_value=True
+        ), patch("auto_preview.filedialog.askdirectory", return_value=str(self.directory)):
+            self.window.execute()
+            self.wait(lambda: not self.window.busy)
+        self.assertEqual(self.window.stage, "failed")
+        self.assertEqual(snapshots[-1], ["COMMITTED", "FAILED"])
+        self.assertIn("first.jsonl", self.window.results_tree.item("0", "values")[2])
+        self.window.results_tree.selection_set("0")
+        with patch("auto_preview.messagebox.askyesno", return_value=True), patch(
+            "executor.rollback_job", return_value=[{"status": "ROLLED_BACK"}]
+        ) as undo:
+            self.window.rollback()
+            self.wait(lambda: not self.window.busy)
+        undo.assert_called_once_with(str(self.directory / "first.jsonl"))
+        self.assertEqual(snapshots[-1], ["ROLLED_BACK", "FAILED"])
 
     def test_edit_requires_reapproval_and_final_execution_is_separate(self):
         self.classify()

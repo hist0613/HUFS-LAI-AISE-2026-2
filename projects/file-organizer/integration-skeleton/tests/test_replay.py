@@ -25,6 +25,11 @@ class ReplayTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.journal = self.root / "job.jsonl"
+        # 아래 샘플들은 예전 JSONL 형식의 표시 전용 fallback 테스트다.
+        # 실제 TxF 작업 객체는 test_txf와 test_execution_connection에서 검증한다.
+        legacy_reader = patch("journal.read_entries", side_effect=NotImplementedError("legacy reader"))
+        legacy_reader.start()
+        self.addCleanup(legacy_reader.stop)
 
     def save(self, *entries):
         self.journal.write_text(

@@ -54,7 +54,8 @@ def screen(tk_root, tmp_path):
 
 def test_auto_above_separator_manual_and_separate_values(screen):
     content = screen.children["page"].content
-    automatic, separator, manual = content.pack_slaves()[:3]
+    connection, automatic, separator, manual = content.pack_slaves()[:4]
+    assert connection is content.children["llm"]
     assert automatic is content.children["automatic"]
     assert separator.winfo_class() == "TSeparator"
     assert manual is content.children["manual"]

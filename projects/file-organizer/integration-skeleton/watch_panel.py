@@ -45,13 +45,15 @@ def run_session(sources: list[str], targets: list[str], recursive: bool,
 class WatchWindow(tk.Toplevel):
     def __init__(self, parent: tk.Misc, configuration: Callable[[], tuple[list[str], list[str]]], *,
                  on_state: Callable[[str, str], None] | None = None,
-                 on_results: Callable[[list[ExecutionResult]], None] | None = None) -> None:
+                 on_results: Callable[[list[ExecutionResult]], None] | None = None,
+                 get_connection: Callable[[], tuple[str, str]] | None = None) -> None:
         super().__init__(parent)
         self.title("감지된 파일")
         self.geometry("850x450")
         self.configuration = configuration
         self.on_state = on_state
         self.on_results = on_results
+        self.get_connection = get_connection
         self.phase = "stopped"
         self.stop_detail = ""
         self.closed = False
@@ -206,7 +208,8 @@ class WatchWindow(tk.Toplevel):
                 if self.ready.get(key) is notice:
                     self.tree.item(self.rows[key], values=(*key, message))
 
-        self.review_window = ReviewWindow(self, review, on_results=self.on_results, on_status=set_review_status)
+        self.review_window = ReviewWindow(self, review, on_results=self.on_results, on_status=set_review_status,
+                                          connection=self.get_connection() if self.get_connection else None)
 
     def shutdown(self) -> None:
         if not self.closed:

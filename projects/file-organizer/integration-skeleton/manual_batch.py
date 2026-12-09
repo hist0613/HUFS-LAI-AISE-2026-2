@@ -35,12 +35,14 @@ def scan_sources(sources: list[str], targets: list[str], options: dict) -> list[
 
 class ManualBatchWindow(tk.Toplevel):
     def __init__(self, parent: tk.Misc, sources: list[str], targets: list[str], *, options: dict,
-                 on_results: Callable[[list[ExecutionResult]], None], endpoint: str = "", model: str = "") -> None:
+                 on_results: Callable[[list[ExecutionResult]], None], endpoint: str = "", model: str = "",
+                 get_connection: Callable[[], tuple[str, str]] | None = None) -> None:
         super().__init__(parent)
         self.title("manual · 여러 폴더 정리")
         self.geometry("940x650")
         self.options, self.on_results = copy.deepcopy(options), on_results
         self.endpoint, self.model = endpoint, model
+        self.get_connection = get_connection
         self.review_window: ReviewWindow | None = None
         self.busy = False
         self.outbox = queue.Queue()
@@ -160,11 +162,12 @@ class ManualBatchWindow(tk.Toplevel):
         batch = [notice for notice in selected if notice.source_root == source]
         review = AutoReview(batch, list(self.boxes[1].get(0, "end")),
                             source_roots=list(self.boxes[0].get(0, "end")))
-        self.review_window = ReviewWindow(self, review, on_results=self.on_results, on_status=self.remember_server)
+        self.review_window = ReviewWindow(self, review, on_results=self.on_results, on_status=self.remember_server,
+                                          connection=self.get_connection() if self.get_connection else None)
         self.review_window.title(f"수동 정리 · {source}")
-        if self.endpoint:
+        if self.endpoint and self.get_connection is None:
             self.review_window.endpoint.set(self.endpoint)
-        if self.model:
+        if self.model and self.get_connection is None:
             self.review_window.model.set(self.model)
         # 검토에 넘긴 묶음만 선택 해제한다. 나머지 Source 선택은 다음 검토까지 유지한다.
         for notice in batch:

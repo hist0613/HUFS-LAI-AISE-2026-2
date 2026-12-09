@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
+from uuid import uuid4
 
 import content
 import executor
@@ -293,7 +294,7 @@ def _require_journal_path(path: str | None = None) -> str:
     return str(Path(raw).resolve())
 
 
-def on_execute() -> None:
+def on_execute(*, new_journal: bool = False) -> None:
     """화면의 승인 계획 -> 실행 결과 표시 및 중복 실행 방지."""
     plan: Plan | None = _STATE["plan"]
     if plan is None or not any(item["approved"] for item in plan["items"]):
@@ -312,7 +313,12 @@ def on_execute() -> None:
             return
         move_confirmed = True
 
-    journal_path = _require_journal_path()
+    if new_journal:
+        output = Path(plan["output_root"]).resolve()
+        directory = next((path for path in (output, *output.parents) if path.is_dir()), output)
+        journal_path = str(directory / f"japa-{uuid4().hex}.jsonl")
+    else:
+        journal_path = _require_journal_path()
     try:
         entries = executor.execute_plan(plan, journal_path, move_confirmed=move_confirmed)
     except (ValueError, OSError) as error:
@@ -320,6 +326,12 @@ def on_execute() -> None:
             f"실행 실패({error}). 이 계획은 TxF 단위로 처리됩니다. 완료 여부는 기록을 확인하세요: {journal_path}"
         )
         raise
+    if entries:
+        _STATE["journal_path"] = journal_path
+        record_execution_results([ExecutionResult(
+            output_root=plan["output_root"], journal_path=journal_path, job_id=entries[0]["job_id"],
+            status="COMMITTED", entries=entries, message="",
+        )])
     _STATE["entries"] = entries
     _STATE["plan"] = None
     _STATE["last_notice"] = f"실행 완료: {len(entries)}건"
@@ -402,14 +414,16 @@ def _connect_live_gui(
             parent=root,
         ),
     )
-    drag_state: dict[str, str | None] = {"plan_id": None}
+    drag_start: tuple[str, int, int] | None = None
 
     def clear(tree: ttk.Treeview) -> None:
         for row in tree.get_children():
             tree.delete(row)
 
-    def refresh() -> None:
+    def refresh(*, keep_after_selection: bool = False) -> None:
         selected_history = history.selection()
+        selected_after = after.selection() if keep_after_selection else ()
+        focused_after = after.focus() if keep_after_selection else ""
         for tree in (files_view, before, after, history):
             clear(tree)
         dir_nodes: dict[str, str] = {"": ""}
@@ -445,6 +459,10 @@ def _connect_live_gui(
                     parent_iid = after_dirs[folder_rel]
                 mark = "☑ " if item["approved"] else "☐ "
                 after.insert(parent_iid, "end", iid=f"item:{item['plan_id']}", text=mark + parts[-1])
+        if selected_after:
+            after.selection_set(tuple(row for row in selected_after if after.exists(row)))
+        if focused_after and after.exists(focused_after):
+            after.focus(focused_after)
         for index, job in enumerate(_STATE["jobs"]):
             history.insert("", "end", iid=f"job:{index}", values=(job["status"],
                            f"{job['output_root']} | {job['journal_path']} | {job['message']}"))
@@ -452,6 +470,8 @@ def _connect_live_gui(
             history.insert("", "end", values=(entry["status"], f"{entry['file_id']} {entry['message']}"))
         if selected_history and history.exists(selected_history[0]):
             history.selection_set(selected_history[0])
+        for text in ("선택 항목 승인", "선택 항목 제외"):
+            buttons[text].configure(state="normal" if plan and plan["items"] else "disabled")
         buttons["승인 항목 실행"].configure(state="normal" if plan and
             any(item["approved"] for item in plan["items"]) and not _STATE["execution_error"] else "disabled")
         if _STATE["last_notice"]:
@@ -467,32 +487,43 @@ def _connect_live_gui(
     def on_after_double_click(event: tk.Event[Any]) -> None:
         row = after.identify_row(event.y)
         if row.startswith("item:"):
-            invoke(lambda: (toggle_item_approval(row[5:]), refresh()))
+            invoke(lambda: (toggle_item_approval(row[5:]), refresh(keep_after_selection=True)))
+
+    def set_selected_approval(approved: bool) -> None:
+        plan: Plan | None = _STATE["plan"]
+        if plan is None:
+            return
+        selected = {row[5:] for row in after.selection() if row.startswith("item:")}
+        if not selected:
+            _STATE["last_notice"] = "정리 후 목록에서 파일 행을 선택하세요."
+        else:
+            for item in plan["items"]:
+                if item["plan_id"] in selected:
+                    item["approved"] = approved
+            action = "승인" if approved else "제외"
+            _STATE["last_notice"] = f"선택한 파일 {len(selected)}개를 {action}했습니다."
+        refresh(keep_after_selection=True)
 
     def on_drag_start(event: tk.Event[Any]) -> None:
+        nonlocal drag_start
         row = after.identify_row(event.y)
-        drag_state["plan_id"] = row[5:] if row.startswith("item:") else None
+        drag_start = (row, event.x, event.y) if row.startswith("item:") else None
 
     def on_drag_drop(event: tk.Event[Any]) -> None:
-        plan_id = drag_state["plan_id"]
-        drag_state["plan_id"] = None
-        if not plan_id:
+        nonlocal drag_start
+        origin, drag_start = drag_start, None
+        if origin is None:
             return
-        target_row = after.identify_row(event.y)
-        if target_row.startswith("adir:"):
-            folder = target_row[5:]
-        elif target_row.startswith("item:"):
-            parent = after.parent(target_row)
-            folder = parent[5:] if parent.startswith("adir:") else "."
-        else:
-            folder = "."
-        invoke(lambda: (move_item_to_folder(plan_id, folder), refresh()))
-
-    def ensure_journal() -> None:
-        if not _STATE["journal_path"]:
-            chosen = filedialog.asksaveasfilename(parent=root, defaultextension=".jsonl")
-            if chosen:
-                _STATE["journal_path"] = chosen
+        row, start_x, start_y = origin
+        if max(abs(event.x - start_x), abs(event.y - start_y)) < 5 or not after.exists(row):
+            return
+        folder_row = after.identify_row(event.y)
+        if folder_row.startswith("item:"):
+            folder_row = after.parent(folder_row)
+        if folder_row == after.parent(row):
+            return
+        folder = folder_row[5:] if folder_row.startswith("adir:") else "."
+        invoke(lambda: (move_item_to_folder(row[5:], folder), refresh()))
 
     def choose_history() -> bool:
         selected = history.selection()
@@ -527,7 +558,7 @@ def _connect_live_gui(
             refresh()
 
     ttk.Button(root, text="저장 계획 재검토 / 완료 확인", command=lambda: invoke(reopen_plan)).pack(anchor="e", padx=10)
-    root.bind("<<ExecutionResults>>", lambda event: refresh(), add="+")
+    root.bind("<<ExecutionResults>>", lambda event: refresh(keep_after_selection=True), add="+")
 
     files_view.bind("<Double-1>", on_files_double_click)
     after.bind("<Double-1>", on_after_double_click)
@@ -536,7 +567,9 @@ def _connect_live_gui(
     for text, callback in (
         ("파일 탐색", lambda: (on_scan(source.get()), refresh())),
         ("계획 미리보기", lambda: (on_preview(source.get(), output.get()), refresh())),
-        ("승인 항목 실행", lambda: (ensure_journal(), on_execute(), refresh())),
+        ("선택 항목 승인", lambda: set_selected_approval(True)),
+        ("선택 항목 제외", lambda: set_selected_approval(False)),
+        ("승인 항목 실행", lambda: (on_execute(new_journal=True), refresh())),
         ("실행 이력", show_history),
         ("선택 이력 되돌리기", undo_history),
     ):
@@ -757,6 +790,13 @@ def launch(
         tree = ttk.Treeview(panel)
         tree.pack(fill="both", expand=True)
         comparison_trees.append(tree)
+        if title == "정리 후" and not demo:
+            review_controls = ttk.Frame(panel)
+            review_controls.pack(fill="x")
+            for text in ("선택 항목 승인", "선택 항목 제외"):
+                buttons[text] = ttk.Button(review_controls, text=text)
+                buttons[text].pack(side="left", padx=4, pady=4)
+                Tooltip(buttons[text], "Ctrl 또는 Shift를 누른 채 클릭하면 여러 파일 행을 선택할 수 있습니다.")
     history = ttk.Treeview(manual, columns=("status", "message"), show="headings", height=4)
     history.heading("status", text="실행 상태")
     history.heading("message", text="기록 / 충돌 안내")

@@ -4,6 +4,9 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import filedialog, messagebox, ttk
 
+import folder_config
+from folder_settings import FolderSettings
+
 
 def on_scan(source_root: str) -> None:
     """절대 원본 경로 -> 파일 체크 목록 갱신. TODO: scanner.scan_files 연결.
@@ -51,7 +54,7 @@ def launch(*, demo: bool = False) -> None:
     root.title("자동 파일 정리 — " + ("MOCK 데모 (실제 작업 없음)" if demo else "통합 스켈레톤"))
     root.geometry("900x600")
     source, output = tk.StringVar(), tk.StringVar()
-    for label, variable in (("원본 폴더", source), ("결과 폴더", output)):
+    for label, variable in (("Source 폴더", source), ("Target 폴더", output)):
         row = ttk.Frame(root)
         row.pack(fill="x", padx=10, pady=5)
         ttk.Label(row, text=label, width=12).pack(side="left")
@@ -71,6 +74,28 @@ def launch(*, demo: bool = False) -> None:
             callback()
         except (NotImplementedError, ValueError, OSError, RuntimeError) as error:
             messagebox.showinfo("처리 안내", str(error), parent=root)
+
+    if not demo:
+        def apply_folders(source_root: str, output_root: str) -> None:
+            source.set(source_root)
+            output.set(output_root)
+
+        def restore_folders() -> None:
+            config = folder_config.load_config()
+            if config is not None:
+                apply_folders(config["source_root"], config["output_root"])
+
+        settings_window: FolderSettings | None = None
+
+        def open_settings() -> None:
+            nonlocal settings_window
+            if settings_window is not None and settings_window.winfo_exists():
+                settings_window.lift()
+                return
+            settings_window = FolderSettings(root, source.get(), output.get(), apply_folders)
+
+        ttk.Button(root, text="기본 폴더 설정 · 트리에서 선택", command=open_settings).pack(anchor="w", padx=10, pady=5)
+        root.after_idle(lambda: invoke(restore_folders))
 
     toolbar = ttk.Frame(root)
     toolbar.pack(fill="x", padx=10)

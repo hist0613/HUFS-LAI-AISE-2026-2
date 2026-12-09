@@ -86,7 +86,7 @@ class RunCliTests(unittest.TestCase):
                 "txt",
             ]
             with patch("sys.argv", argv), patch("safety.validate_roots"), patch(
-                "builtins.input", side_effect=["1", "", "", ""]
+                "builtins.input", side_effect=["1", "", "", "done", "q"]
             ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
                 self.assertEqual(main.main(), 0)
 
@@ -108,7 +108,7 @@ class RunCliTests(unittest.TestCase):
                 os.utime(path, (stamp, stamp))
             argv = ["main.py", "--cli", str(source), str(root / "output"), "--modified-from", "2026-12-08T17:30:00Z"]
             with patch("sys.argv", argv), patch("safety.validate_roots"), patch(
-                "builtins.input", side_effect=["1", "", "", ""]
+                "builtins.input", side_effect=["1", "", "", "done", "q"]
             ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
                 self.assertEqual(main.main(), 0)
 
@@ -143,7 +143,7 @@ class RunCliTests(unittest.TestCase):
             side_effect=lambda *a, **kw: call_order.append("execute_plan") or [make_entry("COMMITTED")],
         ) as mock_exec, patch(
             "builtins.input",
-            side_effect=["1", "", "", "", "n", "https://example.invalid", "mock-model", "", "/tmp/job.jsonl"],
+            side_effect=["1", "", "", "", "n", "https://example.invalid", "mock-model", "", "/tmp/job.jsonl", "q"],
         ) as mock_input, patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
 
@@ -173,7 +173,7 @@ class RunCliTests(unittest.TestCase):
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
             "cli.select_files", return_value=make_files(selected=False)
         ), patch("workflow.create_plan") as mock_create, patch("executor.execute_plan") as mock_exec, patch(
-            "builtins.input", side_effect=["1", "", ""]
+            "builtins.input", side_effect=["1", "", "", "q"]
         ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         mock_create.assert_not_called()
@@ -189,7 +189,7 @@ class RunCliTests(unittest.TestCase):
         ) as mock_build, patch("cli.confirm_llm_request", return_value=False), patch(
             "workflow.create_plan"
         ) as mock_create, patch(
-            "builtins.input", side_effect=["1", "", "", "symlink", "n"]
+            "builtins.input", side_effect=["1", "", "", "symlink", "n", "q"]
         ), patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
         mock_extract.assert_not_called()
@@ -209,7 +209,7 @@ class RunCliTests(unittest.TestCase):
             "executor.execute_plan"
         ) as mock_exec, patch(
             "builtins.input",
-            side_effect=["1", "", "", "symlink", "y", "f_0001", "300", "", ""],
+            side_effect=["1", "", "", "symlink", "y", "f_0001", "300", "", "", "q"],
         ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         mock_extract.assert_called_once()
@@ -229,7 +229,7 @@ class RunCliTests(unittest.TestCase):
         ) as mock_create, patch("cli.review_plan") as mock_review, patch(
             "planner.save_plan"
         ) as mock_save, patch("executor.execute_plan") as mock_exec, patch(
-            "builtins.input", side_effect=["1", "", "", "symlink", "", ""]
+            "builtins.input", side_effect=["1", "", "", "symlink", "", "", "q"]
         ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         mock_create.assert_called_once()
@@ -246,7 +246,7 @@ class RunCliTests(unittest.TestCase):
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
             "cli.select_files", return_value=make_files(selected=True)
         ), patch("workflow.create_plan") as mock_create, patch(
-            "builtins.input", side_effect=["1", "", "", "move", "n"]
+            "builtins.input", side_effect=["1", "", "", "move", "n", "q"]
         ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         mock_create.assert_not_called()
@@ -260,7 +260,7 @@ class RunCliTests(unittest.TestCase):
         ), patch("cli.review_plan", return_value=reviewed), patch(
             "executor.execute_plan"
         ) as mock_exec, patch(
-            "builtins.input", side_effect=["1", "", "", "move", "y", "", "", "", "n"]
+            "builtins.input", side_effect=["1", "", "", "move", "y", "", "", "", "n", "q"]
         ), patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
         mock_exec.assert_not_called()
@@ -274,7 +274,7 @@ class RunCliTests(unittest.TestCase):
             "executor.execute_plan", return_value=[make_entry()]
         ) as mock_exec, patch(
             "builtins.input",
-            side_effect=["1", "", "", "move", "y", "", "", "", "y", "/tmp/job.jsonl"],
+            side_effect=["1", "", "", "move", "y", "", "", "", "y", "/tmp/job.jsonl", "q"],
         ), patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
         self.assertTrue(mock_exec.call_args.kwargs["move_confirmed"])
@@ -289,7 +289,7 @@ class RunCliTests(unittest.TestCase):
         ), patch("cli.review_plan", return_value=reviewed), patch(
             "executor.execute_plan"
         ) as mock_exec, patch(
-            "builtins.input", side_effect=["1", "", "", "symlink", "", "", ""]
+            "builtins.input", side_effect=["1", "", "", "symlink", "", "", "", "q"]
         ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         mock_exec.assert_not_called()
@@ -306,7 +306,7 @@ class RunCliTests(unittest.TestCase):
             "cli.review_plan", side_effect=lambda p: order.append("review_plan") or reviewed
         ), patch("safety.check_symlink_permission"), patch(
             "executor.execute_plan", side_effect=lambda *a, **kw: order.append("execute_plan") or [make_entry()]
-        ), patch("builtins.input", side_effect=["2", "/tmp/plan.json", "/tmp/job.jsonl"]), patch(
+        ), patch("builtins.input", side_effect=["2", "/tmp/plan.json", "/tmp/job.jsonl", "q"]), patch(
             "sys.stdout", new_callable=io.StringIO
         ):
             cli.run_cli("src", "out")
@@ -319,7 +319,7 @@ class RunCliTests(unittest.TestCase):
             "workflow.prepare_review", return_value=reviewed
         ), patch("cli.review_plan", return_value=reviewed), patch("safety.check_symlink_permission"), patch(
             "executor.execute_plan", side_effect=OSError("권한 부족")
-        ), patch("builtins.input", side_effect=["2", "/tmp/plan.json", "/tmp/job.jsonl"]), patch(
+        ), patch("builtins.input", side_effect=["2", "/tmp/plan.json", "/tmp/job.jsonl", "q"]), patch(
             "sys.stdout", new_callable=io.StringIO
         ) as stdout:
             cli.run_cli("src", "out")
@@ -331,7 +331,7 @@ class RunCliTests(unittest.TestCase):
         with patch("safety.validate_roots"), patch("os.path.lexists", return_value=True), patch("planner.load_plan", return_value=make_plan(approved=False)), patch(
             "journal.read_entries", return_value=[make_entry("COMMITTED")]
         ), patch("executor.resume_job", return_value=[make_entry("COMMITTED")]) as mock_resume, patch(
-            "builtins.input", side_effect=["3", "/tmp/plan.json", "/tmp/job.jsonl"]
+            "builtins.input", side_effect=["3", "/tmp/plan.json", "/tmp/job.jsonl", "q"]
         ), patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
         mock_resume.assert_called_once()
@@ -339,7 +339,7 @@ class RunCliTests(unittest.TestCase):
         with patch("safety.validate_roots"), patch(
             "journal.read_entries", return_value=[make_entry("COMMITTED")]
         ), patch("executor.rollback_job", return_value=[make_entry("CONFLICT")]) as mock_rollback, patch(
-            "builtins.input", side_effect=["4", "/tmp/job.jsonl", "y"]
+            "builtins.input", side_effect=["4", "/tmp/job.jsonl", "y", "q"]
         ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         mock_rollback.assert_called_once()
@@ -348,9 +348,61 @@ class RunCliTests(unittest.TestCase):
     def test_not_implemented_error_handled_gracefully(self):
         with patch("safety.validate_roots"), patch(
             "scanner.scan_files", side_effect=NotImplementedError("TODO: scan_files")
-        ), patch("builtins.input", side_effect=["1", "", ""]), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+        ), patch("builtins.input", side_effect=["1", "", "", "q"]), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         self.assertIn("TODO: scan_files", stdout.getvalue())
+
+    def test_llm_failure_writes_detailed_error_log(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp) / "logs" / "llm-errors.log"
+            detail = {"stage": "parse_llm_response", "raw_response": "not-json", "error": "Expecting value"}
+            request = {"files": make_files(selected=True), "output_dirs": [], "excerpts": []}
+            with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files()), patch(
+                "cli.select_files", return_value=make_files(selected=True)
+            ), patch("content.build_llm_request", return_value=request), patch(
+                "cli.confirm_llm_request", return_value=True
+            ), patch("workflow.create_plan", side_effect=ValueError("잘못된 JSON")), patch(
+                "classifier.get_last_failure_detail", return_value=detail
+            ), patch("cli._llm_error_log_path", return_value=log_file), patch(
+                "builtins.input", side_effect=["1", "", "", "symlink", "n", "", "", "q"]
+            ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                cli.run_cli("src", "out")
+            self.assertTrue(log_file.is_file())
+            log_text = log_file.read_text(encoding="utf-8")
+            self.assertIn("잘못된 JSON", log_text)
+            self.assertIn("not-json", log_text)
+            self.assertIn(f"상세 오류 로그: {log_file}", stdout.getvalue())
+
+    def test_blank_journal_path_uses_default_logs_path(self):
+        import tempfile
+        reviewed = make_plan(approved=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            auto_journal = Path(tmp) / "logs" / "job-20261209-224400.jsonl"
+            with patch("safety.validate_roots"), patch("planner.load_plan", return_value=reviewed), patch(
+                "workflow.prepare_review", return_value=reviewed
+            ), patch("cli.review_plan", return_value=reviewed), patch(
+                "safety.check_symlink_permission"
+            ), patch("cli._default_journal_path", return_value=auto_journal), patch(
+                "executor.execute_plan", return_value=[make_entry("COMMITTED")]
+            ) as mock_exec, patch(
+                "builtins.input", side_effect=["2", "/tmp/plan.json", "", "q"]
+            ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                cli.run_cli("src", "out")
+            mock_exec.assert_called_once_with(reviewed, str(auto_journal), move_confirmed=False)
+            self.assertIn(f"실행 기록 자동 저장 경로: {auto_journal}", stdout.getvalue())
+
+    def test_main_menu_returns_after_completion_invalid_choice_and_error(self):
+        with patch("safety.validate_roots"), patch(
+            "journal.read_entries", side_effect=[OSError("파일 없음"), [make_entry("COMMITTED")]]
+        ), patch(
+            "builtins.input", side_effect=["x", "4", "/tmp/missing.jsonl", "4", "/tmp/job.jsonl", "n", "q"]
+        ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.run_cli("src", "out")
+        out = stdout.getvalue()
+        self.assertIn("1, 2, 3, 4, q 중 하나를 입력해주세요", out)
+        self.assertIn("작업 중 오류가 발생해 취소했습니다: 파일 없음", out)
+        self.assertGreaterEqual(out.count("1) 새로 정리"), 4)
 
 
 if __name__ == "__main__":

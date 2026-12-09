@@ -218,7 +218,7 @@ class ContentTests(unittest.TestCase):
         (self.root / "first.md").write_text("include", encoding="utf-8")
         (self.root / "second.md").write_text("exclude", encoding="utf-8")
         files = scan_files(str(self.root))
-        with patch("builtins.input", side_effect=["1", ""]), redirect_stdout(StringIO()):
+        with patch("builtins.input", side_effect=["1", "done"]), redirect_stdout(StringIO()):
             selected = select_files(files)
         excerpts = extract_excerpts(str(self.root), selected, allowed_ids=[files[0]["file_id"]], max_chars=3)
         request = build_llm_request(selected, str(self.root / "new-output"), excerpts)

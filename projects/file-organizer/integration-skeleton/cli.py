@@ -1,11 +1,15 @@
 """Role A/D: CLI 입출력. 함수 내부에서 분류/파일 실행 알고리즘을 만들지 않는다."""
 
 import copy
+import json
 import os
-from datetime import date, datetime
+import traceback
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+import classifier
 import content
 import executor
 import journal
@@ -113,15 +117,24 @@ def select_files(files: list[ScannedFile]) -> list[ScannedFile]:
             mark = "x" if file["selected"] else " "
             print(f"{number:>3}. [{mark}] {file['rel_path']!r}")
         try:
-            command = input("파일 번호로 선택 전환 | Enter 확정 | q 취소: ").strip()
+            command = input("파일 번호 | a/all 전체 선택 | done 확정 | q 취소: ").strip()
         except (EOFError, KeyboardInterrupt):
             command = "q"
         if not command:
+            print("확정하려면 done, 취소하려면 q를 입력하세요.")
+            continue
+        lowered = command.casefold()
+        if lowered == "done":
             break
-        if command.casefold() == "q":
+        if lowered == "q":
             for file in result:
                 file["selected"] = False
             break
+        if lowered in ("a", "all"):
+            for file in result:
+                file["selected"] = True
+            print("전체 파일을 선택했습니다.")
+            continue
         try:
             index = int(command) - 1
         except ValueError:
@@ -129,7 +142,7 @@ def select_files(files: list[ScannedFile]) -> list[ScannedFile]:
         if 0 <= index < len(result):
             result[index]["selected"] = not result[index]["selected"]
         else:
-            print("목록에 있는 파일 번호를 입력하세요.")
+            print("목록에 있는 파일 번호, a/all, done, q 중 하나를 입력하세요.")
     return result
 
 
@@ -252,6 +265,7 @@ def review_plan(plan: Plan) -> Plan:
                     _print_review_usage()
                     continue
                 current["items"][item_idx]["approved"] = approved
+            _print_plan_review(current)
         elif cmd == "e":
             if len(parts) != 3 or not parts[2].strip():
                 _print_review_usage()
@@ -376,6 +390,17 @@ def _print_entries(entries: list[JournalEntry]) -> None:
         )
 
 
+def _default_journal_path() -> Path:
+    """실행 기록 경로 미입력 시 사용할 기본 logs/job-YYYYMMDD-HHMMSS.jsonl 경로를 생성한다."""
+    log_dir = Path("logs").resolve()
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = log_dir / f"job-{stamp}.jsonl"
+    if candidate.exists():
+        candidate = log_dir / f"job-{stamp}-{uuid4().hex[:6]}.jsonl"
+    return candidate
+
+
 def _execute_reviewed_plan(reviewed: Plan) -> None:
     """검토 완료된 계획의 승인 항목을 실행하고 부분 실행 예외를 안내한다."""
     approved_items = [item for item in reviewed["items"] if item["approved"]]
@@ -392,11 +417,12 @@ def _execute_reviewed_plan(reviewed: Plan) -> None:
             return
         move_confirmed = True
 
-    raw_journal = input("실행 기록(JSONL) 저장 경로: ").strip()
-    if not raw_journal:
-        print("실행 기록 경로가 비어 있어 실행을 취소합니다.")
-        return
-    journal_path = str(Path(raw_journal).resolve())
+    raw_journal = input("실행 기록(JSONL) 저장 경로 (엔터=logs/ 자동 저장): ").strip()
+    if raw_journal:
+        journal_path = str(Path(raw_journal).resolve())
+    else:
+        journal_path = str(_default_journal_path())
+        print(f"실행 기록 자동 저장 경로: {journal_path}")
     try:
         entries = executor.execute_plan(reviewed, journal_path, move_confirmed=move_confirmed)
     except (ValueError, OSError) as error:
@@ -405,6 +431,42 @@ def _execute_reviewed_plan(reviewed: Plan) -> None:
         print("중단 지점 재개(resume_job), 되돌리기(rollback_job) 또는 재검토를 진행하세요.")
         return
     _print_entries(entries)
+
+
+def _llm_error_log_path() -> Path:
+    """LLM 분류 실패 상세 로그 파일 경로를 반환한다."""
+    return Path(__file__).resolve().parent / "logs" / "llm-errors.log"
+
+
+def _write_llm_failure_log(
+    error: BaseException,
+    *,
+    endpoint: str,
+    model: str,
+    request: LLMRequest,
+) -> Path | None:
+    """LLM 분류 실패 원인과 진단 정보를 별도 로그 파일에 기록한다."""
+    log_path = _llm_error_log_path()
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        detail = classifier.get_last_failure_detail()
+        files_summary = [f"{file['file_id']}: {file['rel_path']}" for file in request["files"]]
+        record = "\n".join([
+            f"=== {datetime.now(timezone.utc).isoformat()} ===",
+            f"error: {type(error).__name__}: {error}",
+            f"endpoint: {endpoint or '(환경변수/기본값)'}",
+            f"model: {model or '(환경변수/기본값)'}",
+            f"files ({len(files_summary)}): {json.dumps(files_summary, ensure_ascii=False)}",
+            f"detail: {json.dumps(detail, ensure_ascii=False)}",
+            "traceback:",
+            traceback.format_exc().rstrip(),
+            "",
+        ])
+        with log_path.open("a", encoding="utf-8") as stream:
+            stream.write(record + "\n")
+        return log_path
+    except OSError:
+        return None
 
 
 def _handle_organize(
@@ -447,7 +509,10 @@ def _handle_organize(
             action=action, request=request, endpoint=endpoint, model=model,
         )
     except (RuntimeError, ValueError) as error:
+        log_path = _write_llm_failure_log(error, endpoint=endpoint, model=model, request=request)
         print(f"LLM 분류 실패: {_sanitize_text(str(error))}")
+        if log_path is not None:
+            print(f"상세 오류 로그: {log_path}")
         return
 
     reviewed = review_plan(plan)
@@ -516,18 +581,31 @@ def run_cli(
     src = str(Path(source_root).resolve())
     dst = str(Path(output_root).resolve())
     safety.validate_roots(src, dst)
-    print("1) 새로 정리  2) 계획 불러오기  3) 중단 작업 재개  4) 이력 조회/원복  q) 종료")
-    try:
-        choice = input("작업 선택 (1/2/3/4/q): ").strip().lower()
-        if choice == "1":
-            _handle_organize(src, dst, modified_from=modified_from, modified_to=modified_to, extensions=extensions)
-        elif choice == "2":
-            _handle_load_plan()
-        elif choice == "3":
-            _handle_resume()
-        elif choice == "4":
-            _handle_history_and_rollback()
-    except (EOFError, KeyboardInterrupt):
-        print("\n작업을 중단합니다.")
-    except NotImplementedError as error:
-        print(f"미구현 기능 안내: {error}")
+    while True:
+        print("1) 새로 정리  2) 계획 불러오기  3) 중단 작업 재개  4) 이력 조회/원복  q) 종료")
+        try:
+            choice = input("작업 선택 (1/2/3/4/q): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\n작업을 중단합니다.")
+            return
+        if choice == "q":
+            return
+        try:
+            if choice == "1":
+                _handle_organize(
+                    src, dst, modified_from=modified_from, modified_to=modified_to, extensions=extensions
+                )
+            elif choice == "2":
+                _handle_load_plan()
+            elif choice == "3":
+                _handle_resume()
+            elif choice == "4":
+                _handle_history_and_rollback()
+            else:
+                print("1, 2, 3, 4, q 중 하나를 입력해주세요.")
+        except (EOFError, KeyboardInterrupt):
+            print("\n현재 작업을 취소하고 메인 메뉴로 돌아갑니다.")
+        except NotImplementedError as error:
+            print(f"미구현 기능 안내: {error}")
+        except (ValueError, OSError, RuntimeError) as error:
+            print(f"작업 중 오류가 발생해 취소했습니다: {_sanitize_text(str(error))}")

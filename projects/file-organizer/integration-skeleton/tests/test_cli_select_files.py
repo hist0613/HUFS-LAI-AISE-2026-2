@@ -19,7 +19,7 @@ class SelectFilesTests(unittest.TestCase):
         files = [sample_file("first", True), sample_file("second", False)]
         before = deepcopy(files)
         output = StringIO()
-        with patch("builtins.input", side_effect=["3", "2", "1", ""]), redirect_stdout(output):
+        with patch("builtins.input", side_effect=["3", "2", "1", "done"]), redirect_stdout(output):
             result = select_files(files)
         self.assertEqual(result, [{**before[0], "selected": False}, {**before[1], "selected": True}])
         self.assertEqual(files, before)
@@ -38,6 +38,20 @@ class SelectFilesTests(unittest.TestCase):
     def test_empty_list_returns_without_input(self):
         with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
             self.assertEqual(select_files([]), [])
+
+    def test_select_all_and_blank_input_requires_done(self):
+        files = [sample_file("first", False), sample_file("second", False)]
+        output = StringIO()
+        with patch("builtins.input", side_effect=["", "a", "done"]), redirect_stdout(output):
+            result = select_files(files)
+        self.assertEqual([file["selected"] for file in result], [True, True])
+        self.assertIn("done", output.getvalue())
+        self.assertIn("전체 파일", output.getvalue())
+
+        files_all = [sample_file("first", True), sample_file("second", False)]
+        with patch("builtins.input", side_effect=["all", "done"]), redirect_stdout(StringIO()):
+            result_all = select_files(files_all)
+        self.assertEqual([file["selected"] for file in result_all], [True, True])
 
 
 if __name__ == "__main__":

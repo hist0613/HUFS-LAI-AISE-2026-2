@@ -174,6 +174,16 @@ class ReviewPlanTests(unittest.TestCase):
                         cli.review_plan(bad_plan)  # type: ignore[arg-type]
                 mock_input.assert_not_called()
 
+    def test_approve_and_disapprove_reprint_updated_status(self):
+        with patch("builtins.input", side_effect=["a 1", "d 1", "a all", "done"]), patch(
+            "sys.stdout", new_callable=io.StringIO
+        ) as stdout:
+            result = cli.review_plan(make_plan())
+        out = stdout.getvalue()
+        self.assertGreaterEqual(out.count("[정리 계획 검토]"), 4)
+        self.assertIn("[x] (p_0001)", out)
+        self.assertTrue(all(item["approved"] for item in result["items"]))
+
 
 if __name__ == "__main__":
     unittest.main()

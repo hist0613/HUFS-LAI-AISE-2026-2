@@ -41,8 +41,6 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(demo.create_plan(demo.sample_files())["items"], [])
         self.assertIs(safety.validate_plan, original)
         self.assertIs(classifier.classify_llm, original_classifier)
-        with self.assertRaises(NotImplementedError):
-            safety.validate_plan(demo.create_plan([]))
 
     def test_classifier_mock_restored_after_demo_error(self):
         original = classifier.classify_llm

@@ -36,6 +36,9 @@ def main() -> int:
     mode.add_argument("--undo", metavar="JOB.jsonl", help="Windows에서 완료한 작업을 원복")
     parser.add_argument("--journal", metavar="JOB.jsonl", help="새 작업 기록 경로 (--plan과 함께 사용)")
     parser.add_argument("--demo", action="store_true", help="Mock 데이터로 실행 (실제 파일 작업 없음)")
+    parser.add_argument("--source", default="", help="GUI 시작 시 기본 원본 폴더")
+    parser.add_argument("--output", default="", help="GUI 시작 시 기본 결과 폴더")
+    parser.add_argument("--auto-scan", action="store_true", help="GUI 시작 시 자동 탐색 실행")
     parser.add_argument(
         "--modified-from", type=_scan_boundary, metavar="DATE_OR_UTC", help="수정일 시작 포함 (현지 날짜 또는 UTC 시각)"
     )
@@ -72,7 +75,7 @@ def main() -> int:
     if args.gui and not_headless:
         from gui import launch
 
-        launch(demo=args.demo)
+        launch(demo=args.demo, source_root=args.source, output_root=args.output, auto_scan=args.auto_scan)
     elif args.demo:
         from demo import run_cli
 

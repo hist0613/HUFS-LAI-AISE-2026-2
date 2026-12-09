@@ -41,11 +41,13 @@ M8 해시/머클 트리/추적/보안 확장은 제외합니다. 기본 Windows/
 | models.py | JSON 구조를 설명하는 TypedDict와 Literal만 정의 |
 | scanner.py | 파일 메타데이터 탐색과 제외/깊이 처리 |
 | content.py | 허용된 본문 추출, LLM용 정보 요약 |
+| folder_preview.py | 폴더 바로 아래 PDF·PNG의 읽기 전용 썸네일 |
 | classifier.py | 규칙/LLM/선택 하이브리드 분류 및 LLM JSON 검증 |
 | planner.py | 미리보기 이름 확정, 계획 저장·불러오기 |
 | safety.py | 루트/경로/권한 검증 |
 | executor.py | 심링크/이동 실행, 중단 재개, 원복; 파일 변경의 유일한 진입점 |
 | journal.py | 복구용 JSONL 읽기/추가 저장 |
+| replay.py | JSONL 이력을 단계별로 정리하고 GUI에 성공한 파일 변화를 표시 |
 | workflow.py | 분류→검증→충돌 해결 연결 |
 | cli.py / gui.py | 사용자 입력/선택/동의/승인/표시; 파일 처리 알고리즘 없음 |
 | main.py | 실행 옵션과 UI 진입 |

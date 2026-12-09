@@ -185,42 +185,17 @@ class LLMTests(unittest.TestCase):
                     classifier.classify_llm(request, **ARGS)
                 call.assert_not_called()
 
-    def test_hybrid_only_sends_remaining_files_and_renumbers(self):
-        before = deepcopy(self.request)
-        with patch("classifier._call_llm", return_value=json.dumps([NOTE])) as call:
-            result = classifier.classify_hybrid(self.request, [PDF], **ARGS)
-        data = json.loads(call.call_args.args[1])
-        self.assertEqual([f["file_id"] for f in data["files"]], ["f2"])
-        self.assertEqual(data["excerpts"], [{"file_id": "f2", "text": "강의 내용"}])
-        self.assertEqual([(i["file_id"], i["plan_id"]) for i in result],
-                         [("f1", "p_0001"), ("f2", "p_0002")])
-        self.assertEqual(self.request, before)
-
-    def test_hybrid_rejects_rule_id_and_propagates_engine_errors(self):
-        with patch("classifier._call_llm", return_value=json.dumps([ROW])):
-            with self.assertRaises(ValueError):
-                classifier.classify_hybrid(self.request, [PDF], **ARGS)
+    def test_llm_propagates_engine_errors(self):
         with patch("classifier._call_llm", side_effect=RuntimeError("offline")):
             with self.assertRaisesRegex(RuntimeError, "offline"):
-                classifier.classify_hybrid(self.request, [PDF], **ARGS)
+                classifier.classify_llm(self.request, **ARGS)
 
-    def test_hybrid_checks_even_mocked_llm_items(self):
-        item = dict(NOTE, plan_id="p_0001", action="symlink", approved=False)
-        with patch("classifier.classify_llm", return_value=[item, item]) as classify:
-            with self.assertRaises(ValueError):
-                classifier.classify_hybrid(self.request, [PDF], **ARGS)
-        subset = classify.call_args.args[0]
-        self.assertEqual(subset["files"], self.request["files"][1:2])
-        self.assertEqual(subset["excerpts"], self.request["excerpts"][1:2])
-
-    def test_no_inference_when_no_work_remains(self):
-        with patch("classifier._call_llm") as call:
-            self.request["files"] = [sample()]
-            self.assertEqual(len(classifier.classify_hybrid(self.request, [PDF], **ARGS)), 1)
-            self.request["files"] = []
-            self.assertEqual(classifier.classify_llm(self.request, **ARGS), [])
-            self.assertEqual(classifier.classify_hybrid(self.request, [], **ARGS), [])
-            call.assert_not_called()
+    def test_no_inference_without_selected_files(self):
+        for files in ([], [sample(selected=False)]):
+            with self.subTest(files=files), patch("classifier._call_llm") as call:
+                self.request["files"] = files
+                self.assertEqual(classifier.classify_llm(self.request, **ARGS), [])
+                call.assert_not_called()
 
 
 if __name__ == "__main__":

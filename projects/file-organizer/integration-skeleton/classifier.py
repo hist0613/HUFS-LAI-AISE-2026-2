@@ -169,29 +169,3 @@ def classify_llm(request: LLMRequest, *, endpoint: str, model: str) -> list[Plan
     response = _call_llm(_INSTRUCTIONS, json.dumps(data, ensure_ascii=False),
                          endpoint=endpoint, model=model)
     return parse_llm_response(response, list(selected.values()))
-
-
-def classify_hybrid(request: LLMRequest, rules: list[Rule], *,
-                    endpoint: str, model: str) -> list[PlanItem]:
-    """규칙 결과 뒤에 미일치 파일의 LLM 결과를 붙이고 계획 번호를 이어 매긴다."""
-    items = classify_rules(request["files"], rules)
-    matched = {item["file_id"] for item in items}
-    files = [file for file in request["files"]
-             if file["selected"] is True and file["file_id"] not in matched]
-    if not files:
-        return items
-
-    remaining = {file["file_id"] for file in files}
-    subset: LLMRequest = {
-        "files": files,
-        "output_dirs": request["output_dirs"],
-        "excerpts": [e for e in request["excerpts"]
-                     if e["file_id"] in remaining and e["error"] is None],
-    }
-    for item in classify_llm(subset, endpoint=endpoint, model=model):
-        file_id = item["file_id"]
-        if file_id not in remaining:
-            raise ValueError("하이브리드 분류 대상이 아니거나 중복된 file_id입니다")
-        remaining.remove(file_id)
-        items.append(_plan_item(len(items) + 1, file_id, item["target_rel_path"], item["reason"]))
-    return items

@@ -65,7 +65,7 @@ planner/journal은 executor를 import하지 않습니다. 순환 import를 만�
 
 | 타입 | 필드 / 의미 |
 |---|---|
-| ScannedFile | file_id, rel_path, name, ext, size_bytes, mtime, selected |
+| ScannedFile | file_id, rel_path, name, ext, size_bytes, mtime, selected, permissions(Windows 선택 키) |
 | Rule | field(ext/name_contains/modified_year/modified_month), value, target_dir |
 | Excerpt | file_id, text, error(None=성공, 문자열=읽지 못한 사유) |
 | LLMRequest | files(선택 파일만), output_dirs(상대 디렉터리), excerpts(허용·성공한 본문만) |
@@ -89,6 +89,9 @@ status는 PENDING/COMMITTED/ROLLED_BACK/FAILED/CONFLICT만 사용합니다.
 - 계획/기록 파일은 원본 루트 밖에 둡니다. 실행 시 사용자 목적지와 기록 파일의 충돌도 차단합니다.
 - ext는 점 포함 소문자, 확장자가 없으면 빈 문자열. size_bytes는 0 이상 정수입니다.
 - mtime/timestamp는 UTC ISO 8601 문자열(예: 2026-11-22T00:00:00Z)입니다.
+- Windows에서 조회가 완료된 파일에는 읽기 전용 속성 `permissions={"read_only":true}` 또는
+  `permissions={"read_only":false}`가 포함됩니다. 기존 계획에는 이 키가 없어도 됩니다.
+  권한 정보는 확인 시점의 로컬 메타데이터로 계획에 저장할 수 있으며 LLM에 전달하지 않습니다.
 - Rule은 목록 순서대로 첫 일치를 적용합니다. 연도 값은 YYYY, 월 값은 YYYY-MM입니다.
   규칙 미일치는 계획에서 제외하며 암묵적인 기타 폴더를 만들지 않습니다.
 - file_id는 한 번의 탐색/선택/저장/재개 동안 불변. 입력 dict를 임의로 변경하지 않고 새 결과를 반환합니다.
@@ -105,7 +108,7 @@ status는 PENDING/COMMITTED/ROLLED_BACK/FAILED/CONFLICT만 사용합니다.
 
 | 함수 | 입력 | 반환 |
 |---|---|---|
-| scan_files | source_root; max_depth=None, exclude_dirs=() | list[ScannedFile] |
+| scan_files | source_root; max_depth=None, exclude_dirs=(), modified_from=None, modified_to=None, extensions=() | list[ScannedFile] |
 | select_files | files | list[ScannedFile] |
 | extract_excerpts | source_root, files; allowed_ids, max_chars | list[Excerpt] |
 | build_llm_request | files, output_root, excerpts | LLMRequest |
@@ -130,6 +133,9 @@ status는 PENDING/COMMITTED/ROLLED_BACK/FAILED/CONFLICT만 사용합니다.
 - 미구현: `NotImplementedError`. 성공한 것처럼 빈 결과를 반환하지 않습니다.
 - 잘못된 인자/JSON/ID/경로/새 목적지 충돌: `ValueError`.
 - 권한/파일 부재/파일 시스템 문제: 표준 `OSError` 및 하위 예외.
+  Windows 탐색 중 권한 조회에 실패한 항목이나 열 수 없는 하위 폴더는 상대 경로를 경고하고
+  성공한 파일만 반환합니다. 예를 들어 `권한 조회 실패: '문서/비공개.txt' (PermissionError)`가
+  표시됩니다. 원본 루트를 열 수 없으면 예외로 알립니다.
 - LLM 통신/API 실패: `RuntimeError`. UI에서 오류를 보여주고 규칙 모드로 다시 시도할 수 있습니다.
 - 정상인데 대상 없음: `[]`. 승인 항목이 없으면 실행도 아무 작업 없이 `[]`입니다.
 - 문서별 읽기 실패는 Excerpt.error, 보수적 원복 중 외부 변경은 CONFLICT 기록으로 전달합니다.

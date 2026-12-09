@@ -1,8 +1,12 @@
 """공통 JSON 규약. TypedDict는 타입 설명이며 실행 중 검증을 대신하지 않는다."""
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 Action = Literal["symlink", "move"]
+
+
+class WindowsFilePermissions(TypedDict):
+    read_only: bool
 
 
 class ScannedFile(TypedDict):
@@ -13,6 +17,7 @@ class ScannedFile(TypedDict):
     size_bytes: int
     mtime: str
     selected: bool
+    permissions: NotRequired[WindowsFilePermissions]
 
 
 class Rule(TypedDict):

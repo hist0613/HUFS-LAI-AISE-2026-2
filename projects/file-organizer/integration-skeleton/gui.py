@@ -17,7 +17,7 @@ import safety
 import scanner
 import workflow
 from folder_preview import show_folder_preview
-from models import Action, Excerpt, JournalEntry, LLMRequest, Method, Plan, Rule, ScannedFile
+from models import Action, Excerpt, JournalEntry, LLMRequest, Plan, ScannedFile
 from replay import read_replay_entries, replay_steps, show_replay
 
 
@@ -29,9 +29,7 @@ def _default_state() -> dict[str, Any]:
         "entries": [],
         "max_depth": None,
         "exclude_dirs": (),
-        "rules": [],
         "action": "symlink",
-        "method": "rules",
         "allow_excerpts": False,
         "allowed_excerpt_ids": None,
         "max_chars": 500,
@@ -62,9 +60,7 @@ def configure_options(
     *,
     max_depth: int | None = None,
     exclude_dirs: tuple[str, ...] = (),
-    rules: list[Rule] | None = None,
     action: Action = "symlink",
-    method: Method = "rules",
     allow_excerpts: bool = False,
     allowed_excerpt_ids: list[str] | None = None,
     max_chars: int = 500,
@@ -90,9 +86,7 @@ def configure_options(
 
     _STATE["max_depth"] = max_depth
     _STATE["exclude_dirs"] = tuple(exclude_dirs)
-    _STATE["rules"] = list(rules) if rules is not None else []
     _STATE["action"] = chosen_action
-    _STATE["method"] = method
     _STATE["allow_excerpts"] = allow_excerpts
     _STATE["allowed_excerpt_ids"] = list(allowed_excerpt_ids) if allowed_excerpt_ids is not None else None
     _STATE["max_chars"] = max_chars
@@ -196,28 +190,23 @@ def on_preview(source_root: str, output_root: str) -> None:
     dst = str(Path(output_root).resolve())
     safety.validate_roots(src, dst)
 
-    method: Method = _STATE["method"]
-    request: LLMRequest | None = None
-    if method in ("llm", "hybrid"):
-        excerpts: list[Excerpt] = []
-        if _STATE["allow_excerpts"]:
-            allowed_ids = _STATE["allowed_excerpt_ids"] or [file["file_id"] for file in selected]
-            excerpts = content.extract_excerpts(
-                src, files, allowed_ids=allowed_ids, max_chars=_STATE["max_chars"]
-            )
-        request = content.build_llm_request(files, dst, excerpts)
-        llm_cb = _STATE["llm_confirm_callback"]
-        if llm_cb is None or not llm_cb(request):
-            _STATE["plan"] = None
-            return
+    excerpts: list[Excerpt] = []
+    if _STATE["allow_excerpts"]:
+        allowed_ids = _STATE["allowed_excerpt_ids"] or [file["file_id"] for file in selected]
+        excerpts = content.extract_excerpts(
+            src, files, allowed_ids=allowed_ids, max_chars=_STATE["max_chars"]
+        )
+    request = content.build_llm_request(files, dst, excerpts)
+    llm_cb = _STATE["llm_confirm_callback"]
+    if llm_cb is None or not llm_cb(request):
+        _STATE["plan"] = None
+        return
 
     _STATE["plan"] = workflow.create_plan(
         src,
         dst,
         files,
-        _STATE["rules"],
         action=_STATE["action"],
-        method=method,
         request=request,
         endpoint=_STATE["endpoint"],
         model=_STATE["model"],
@@ -377,7 +366,6 @@ def _connect_live_gui(
 ) -> None:
     """실제 GUI 위젯에 상태 갱신, 폴더 트리 선택, 드래그앤드랍 이벤트를 연결한다."""
     configure_options(
-        method="llm",
         confirm_callback=lambda msg: messagebox.askyesno("확인", msg, parent=root),
         llm_confirm_callback=lambda req: messagebox.askyesno(
             "LLM 전송 확인",

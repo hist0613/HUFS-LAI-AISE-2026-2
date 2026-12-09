@@ -71,13 +71,17 @@ class GuiScanPreviewTests(unittest.TestCase):
             gui.on_preview("src", "out")
 
         gui.get_state()["files"] = make_files(selected=True)
+        gui.configure_options(allow_excerpts=False, llm_confirm_callback=lambda r: True)
         order: list[str] = []
+        req = {"files": make_files(selected=True), "output_dirs": [], "excerpts": []}
         plan = make_plan(approved=False)
         with patch("safety.validate_roots", side_effect=lambda *a: order.append("validate_roots")), patch(
+            "content.build_llm_request", side_effect=lambda *a, **kw: order.append("build_llm_request") or req
+        ), patch(
             "workflow.create_plan", side_effect=lambda *a, **kw: order.append("create_plan") or plan
         ):
             gui.on_preview("src", "out")
-        self.assertEqual(order, ["validate_roots", "create_plan"])
+        self.assertEqual(order, ["validate_roots", "build_llm_request", "create_plan"])
         self.assertEqual(gui.get_state()["plan"], plan)
         self.assertFalse(gui.get_state()["plan"]["items"][0]["approved"])
 
@@ -86,7 +90,7 @@ class GuiScanPreviewTests(unittest.TestCase):
         req = {"files": make_files(selected=True), "output_dirs": [], "excerpts": []}
 
         # 본문 미허용 + 동의 거절 -> extract_excerpts 및 create_plan 미호출
-        gui.configure_options(method="llm", allow_excerpts=False, llm_confirm_callback=lambda r: False)
+        gui.configure_options(allow_excerpts=False, llm_confirm_callback=lambda r: False)
         with patch("safety.validate_roots"), patch("content.extract_excerpts") as mock_ext, patch(
             "content.build_llm_request", return_value=req
         ) as mock_build, patch("workflow.create_plan") as mock_create:
@@ -100,7 +104,6 @@ class GuiScanPreviewTests(unittest.TestCase):
         order: list[str] = []
         excerpts = [{"file_id": "f_0001", "text": "본문", "error": None}]
         gui.configure_options(
-            method="llm",
             allow_excerpts=True,
             allowed_excerpt_ids=["f_0001"],
             max_chars=300,

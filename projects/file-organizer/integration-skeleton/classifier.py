@@ -11,6 +11,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from models import LLMRequest, MultiTargetRequest, PlanItem, ScannedFile, TargetSpec
 
+DEFAULT_LLM_ENDPOINT = "https://oss-japa.hufs.jae.one/v1/chat/completions"
+DEFAULT_LLM_MODEL = "placeholder"
+
 
 def _validate_path(path: str) -> None:
     """공통 상대 경로 문법만 검사한다. 실제 디스크 경계는 safety가 검사한다."""
@@ -104,11 +107,11 @@ class _NoRedirect(HTTPRedirectHandler):
 def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -> str:
     """OpenAI 호환 chat/completions에 한 번 요청한다. 설정·통신 오류는 RuntimeError.
 
-    빈 인자는 JAPA_LLM_ENDPOINT/MODEL을 사용한다. TIMEOUT(초, 기본 30), API_KEY도
-    JAPA_LLM_ 접두사의 환경 변수로 받으며, 개인 접속 정보는 코드에 저장하지 않는다.
+    빈 인자는 JAPA_LLM_ENDPOINT/MODEL 환경 변수를 사용하고, 미설정 시 기본값을 쓴다.
+    TIMEOUT(초, 기본 30), API_KEY도 JAPA_LLM_ 접두사의 환경 변수로 받는다.
     """
-    endpoint = endpoint.strip() or os.environ.get("JAPA_LLM_ENDPOINT", "").strip()
-    model = model.strip() or os.environ.get("JAPA_LLM_MODEL", "").strip()
+    endpoint = endpoint.strip() or os.environ.get("JAPA_LLM_ENDPOINT", DEFAULT_LLM_ENDPOINT).strip()
+    model = model.strip() or os.environ.get("JAPA_LLM_MODEL", DEFAULT_LLM_MODEL).strip()
     try:
         address = urlsplit(endpoint)
         timeout = float(os.environ.get("JAPA_LLM_TIMEOUT", "30"))

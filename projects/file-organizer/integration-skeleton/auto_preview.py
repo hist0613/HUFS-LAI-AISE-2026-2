@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from auto_review import AutoReview
+from classifier import DEFAULT_LLM_ENDPOINT, DEFAULT_LLM_MODEL
 from executor import MOVE_WARNING
 from models import ExecutionResult
 
@@ -34,8 +35,8 @@ class ReviewWindow(tk.Toplevel):
         self.outbox = queue.Queue()
         self.closed, self.busy = False, False
         self.stage = "preparing"
-        self.endpoint = tk.StringVar(self, value=os.environ.get("JAPA_LLM_ENDPOINT", ""))
-        self.model = tk.StringVar(self, value=os.environ.get("JAPA_LLM_MODEL", ""))
+        self.endpoint = tk.StringVar(self, value=os.environ.get("JAPA_LLM_ENDPOINT", DEFAULT_LLM_ENDPOINT))
+        self.model = tk.StringVar(self, value=os.environ.get("JAPA_LLM_MODEL", DEFAULT_LLM_MODEL))
         self.mode = tk.StringVar(self, value="symlink")
         self.status = tk.StringVar(self, value="신규 파일과 Target 구조를 확인하는 중입니다…")
         self.inputs = []

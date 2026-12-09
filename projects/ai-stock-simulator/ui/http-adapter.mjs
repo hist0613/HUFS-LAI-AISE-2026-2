@@ -42,9 +42,12 @@ export function createHttpAdapter({ baseUrl = "/api/v1", request = xhrRequest } 
     },
     submitOrder: (order) => receive(call("POST", "/orders", order)),
     cancelOrder: (orderId) => receive(call("DELETE", `/orders/${encodeURIComponent(orderId)}`)),
-    nextTurn: () => receive(call("POST", "/turns")),
+    // 인자가 없으면 본문 없이 한 턴, { count, clampToEnd }를 주면 여러 턴(역사 리플레이는 여러 달)을 넘긴다.
+    nextTurn: (options) => receive(options === undefined ? call("POST", "/turns") : call("POST", "/turns", options)),
     applyEvent: (event) => receive(call("POST", "/events", event)),
-    resetGame: () => receive(call("POST", "/reset")),
+    resetGame: (options) => receive(options === undefined ? call("POST", "/reset") : call("POST", "/reset", options)),
+    // 가상 시장("virtual") ↔ 실제 역사 리플레이("historical") 전환. 새 게임으로 시작한다.
+    setSimulationMode: (simulationMode, options = {}) => receive(call("POST", "/mode", { simulationMode, ...options })),
   };
 }
 

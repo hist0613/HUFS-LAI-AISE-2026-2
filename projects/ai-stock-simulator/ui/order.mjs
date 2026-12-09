@@ -21,8 +21,10 @@ export function createOrderForm({ adapter, getState, getSelectedStock }) {
     const selling = form.elements.side.value === "sell";
     const market = form.elements.type.value === "market";
     const close = currentPrice(stock), prev = previousClose(stock);
-    const limitRatio = state.config.priceLimitRatio ?? 0.3;
-    const { lower, upper } = priceLimits(prev, limitRatio);
+    // priceLimitRatio가 null이면(역사 월봉 리플레이) 가격 제한폭이 없다. 호가 단위와 양수 가격만 검사한다.
+    const limitRatio = state.config.priceLimitRatio;
+    const unlimited = limitRatio == null;
+    const { lower, upper } = unlimited ? { lower: 1, upper: Infinity } : priceLimits(prev, limitRatio);
 
     const bestQuote = stock?.book?.[selling ? "bids" : "asks"]?.[0]?.[0];
     const orderPrice = market ? bestQuote ?? close : priceInput.valueAsNumber;
@@ -35,11 +37,12 @@ export function createOrderForm({ adapter, getState, getSelectedStock }) {
       if (!(Number.isSafeInteger(orderPrice) && orderPrice > 0)) priceError = "체결 가능한 호가가 없습니다.";
     } else if (!positive) priceError = "주문 가격을 입력하세요.";
     else if (!isValidTick(orderPrice)) priceError = `가격을 ${won(tick(orderPrice))} 단위로 입력하세요.`;
-    else if (orderPrice < lower || orderPrice > upper) {
+    else if (!unlimited && (orderPrice < lower || orderPrice > upper)) {
       priceError = `가격 제한폭(±${Math.round(limitRatio * 100)}%) 범위 ${won(lower)} ~ ${won(upper)} 내에서 입력하세요.`;
     }
+    const tickUnit = won(tick(positive ? orderPrice : close || 1));
     const tickNote = !stock ? "종목을 선택하세요." : market ? "최우선 호가 기준 즉시 체결"
-      : `호가 단위 ${won(tick(positive ? orderPrice : close || 1))} · 상·하한 ${fmt(lower)}~${fmt(upper)}원`;
+      : unlimited ? `호가 단위 ${tickUnit} · 월봉 자유 지정가` : `호가 단위 ${tickUnit} · 상·하한 ${fmt(lower)}~${fmt(upper)}원`;
     const limit = !stock ? 0 : selling ? Math.max(0, stock.holding - stock.reservedHolding)
       : maxBuyQuantity({ ...state.config, availableCash: state.account.availableCash, unitPrice: priceError ? close : effectivePrice });
     return { isClosed, selling, market, close, lower, upper, priceOk: !priceError, priceError, tickNote, orderPrice, effectivePrice, limit };

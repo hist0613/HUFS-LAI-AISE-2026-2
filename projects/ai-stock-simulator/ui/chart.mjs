@@ -4,6 +4,21 @@ const axisFont = "11px system-ui, sans-serif", tagFont = "600 " + axisFont;
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const snap = value => Math.round(value) + 0.5;
 const turnText = turn => number.format(turn) + "턴";
+const DATE_PATTERN = /^(\d{4})-(\d{2})/;
+// 역사 리플레이 월봉은 "YYYY-MM" 날짜를 싣는다. 날짜가 없으면(가상 시장) 턴 번호로 표시한다.
+export function parseYearMonth(date) {
+  const match = typeof date === "string" ? DATE_PATTERN.exec(date) : null;
+  return match ? { year: Number(match[1]), month: Number(match[2]) } : null;
+}
+// style: "short" → "16.01"(X축), "dot" → "2016.01"(스크럽 표시), "long" → "2016년 1월"(범례·설명)
+export function candleLabel(candle, style = "long") {
+  const ym = parseYearMonth(candle?.date);
+  if (!ym) return turnText(candle?.turn ?? 0);
+  const mm = String(ym.month).padStart(2, "0");
+  if (style === "short") return String(ym.year % 100).padStart(2, "0") + "." + mm;
+  if (style === "dot") return ym.year + "." + mm;
+  return ym.year + "년 " + ym.month + "월";
+}
 const formats = Array.from({ length: 5 }, (_, digits) => new Intl.NumberFormat("ko-KR", { maximumFractionDigits: digits }));
 const price = (value, digits = 0) => formats[digits].format(value);
 const numeric = (value, fallback) => value != null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : fallback;
@@ -13,7 +28,7 @@ export function normalizeCandles(candles) {
     const close = numeric(raw?.close, NaN);
     if (!Number.isFinite(close)) return [];
     const open = numeric(raw.open, close), turn = numeric(raw.turn, index + 1);
-    return [{ turn, open, close, high: Math.max(open, close, numeric(raw.high, close)),
+    return [{ turn, date: typeof raw?.date === "string" ? raw.date : null, open, close, high: Math.max(open, close, numeric(raw.high, close)),
       low: Math.min(open, close, numeric(raw.low, close)), volume: Math.max(0, numeric(raw.volume, 0)) }];
   });
 }
@@ -35,6 +50,8 @@ export function groupEventsByTurn(events, stockId) {
   for (const list of groups.values()) list.sort((a, b) => Boolean(b.stockId) - Boolean(a.stockId));
   return groups;
 }
+// 스포일러 없는 역사 뉴스는 호재·악재 색 대신 중립(회색) 점을 쓴다. 정보 파랑은 하락 파랑과 헷갈린다.
+export const eventMarkerTone = event => event?.spoilerFree ? "flat" : eventTone(event);
 export const eventTone = event => ({ positive: "up", negative: "down", neutral: "flat" })[event?.sentiment] || direction(Number(event?.changePercent)) || "flat";
 export function niceStep(raw) {
   if (!(raw > 0 && Number.isFinite(raw))) return 1;
@@ -69,15 +86,19 @@ export function computeChartMetrics({ candles, width, height, measure = estimate
   const v = val => volumeBottom - (volumeBottom - volumeTop) * clamp(val, 0, maxVolume) / (maxVolume || 1);
   const priceAt = py => min + (plotBottom - py) / (plotBottom - top) * (max - min);
   const indexAt = px => px >= left && px <= right ? clamp(Math.floor((px - left) / slot), 0, candles.length - 1) : -1;
-  const labels = candles.map(({ turn }, index) => {
-    const text = turnText(turn), size = measure(text, axisFont);
-    return { index, turn, text, width: size, x: clamp(x(index), size / 2 + 1, width - size / 2 - 1) };
+  const dated = candles.every(c => parseYearMonth(c.date));
+  const labels = candles.map((candle, index) => {
+    const text = candleLabel(candle, "short"), size = measure(text, axisFont), ym = parseYearMonth(candle.date);
+    // 월봉은 달력 월 기준(1월·7월 등)으로 눈금을 고른다.
+    const tickKey = dated ? ym.year * 12 + ym.month - 1 : candle.turn;
+    return { index, turn: candle.turn, tickKey, text, width: size, x: clamp(x(index), size / 2 + 1, width - size / 2 - 1) };
   });
   const xLabels = [], need = (Math.max(...labels.map(label => label.width)) + 12) / slot;
-  const stride = [1, 2, 3, 5, 10, 15, 20, 25, 50].find(value => value >= need) ?? Math.ceil(niceStep(need));
+  const strides = dated ? [1, 2, 3, 6, 12, 24, 36, 60, 120] : [1, 2, 3, 5, 10, 15, 20, 25, 50];
+  const stride = strides.find(value => value >= need) ?? Math.ceil(niceStep(need));
   for (const label of labels.reverse()) {
     const next = xLabels.at(-1);
-    if (!next || ((stride === 1 || label.turn % stride === 0) && next.x - label.x >= (next.width + label.width) / 2 + 12)) xLabels.push(label);
+    if (!next || ((stride === 1 || label.tickKey % stride === 0) && next.x - label.x >= (next.width + label.width) / 2 + 12)) xLabels.push(label);
   }
   return { drawable: true, width, height, left, right, top, plotBottom, priceBottom, volumeTop, volumeBottom, axisWidth, hasMarkers,
     min, max, lowest, highest, highIndex, lowIndex, step, decimals, levels, maxVolume, slot, body, xLabels: xLabels.reverse(), x, y, v, priceAt, indexAt };
@@ -85,10 +106,12 @@ export function computeChartMetrics({ candles, width, height, measure = estimate
 export function summarizeChart({ name, candles, previousClose, eventCount = 0 } = {}) {
   const title = name ? name + " " : "";
   if (!candles?.length) return title + "차트: " + CHART_EMPTY_MESSAGE;
-  const first = candles[0], last = candles.at(-1), prefix = first.turn === last.turn ? "" : number.format(first.turn) + "~";
-  const change = previousClose > 0 ? " (이전 턴 대비 " + percent.format(last.close / previousClose - 1) + ")" : "";
+  const first = candles[0], last = candles.at(-1), dated = Boolean(parseYearMonth(last.date));
+  const prefix = first.turn === last.turn ? "" : dated ? candleLabel(first) + "~" : number.format(first.turn) + "~";
+  const change = previousClose > 0 ? " (" + (dated ? "전월" : "이전 턴") + " 대비 " + percent.format(last.close / previousClose - 1) + ")" : "";
   const events = eventCount > 0 ? " 관련 이벤트 " + number.format(eventCount) + "건." : "";
-  return title + "캔들 차트, " + prefix + turnText(last.turn) + " " + number.format(candles.length) + "개 턴. 최근 종가 " + won(last.close) + change
+  const span = dated ? candleLabel(last) + " " + number.format(candles.length) + "개월" : turnText(last.turn) + " " + number.format(candles.length) + "개 턴";
+  return title + (dated ? "월봉 " : "") + "캔들 차트, " + prefix + span + ". 최근 종가 " + won(last.close) + change
     + ", 기간 최고 " + won(Math.max(...candles.map(c => c.high))) + ", 최저 " + won(Math.min(...candles.map(c => c.low))) + "." + events;
 }
 export function createChartController({ canvas, legendEl, rangeButtons = [], rangeSize = 0 } = {}) {
@@ -106,13 +129,13 @@ export function createChartController({ canvas, legendEl, rangeButtons = [], ran
     if (!legendEl) return;
     if (!candles.length || !doc) { legendEl.textContent = candles.length ? "" : CHART_EMPTY_MESSAGE; return; }
     const index = scrub?.index ?? candles.length - 1, c = candles[index], base = previousCloseOf(candles, index);
-    const parts = [el("strong", "", turnText(c.turn))];
+    const parts = [el("strong", "", candleLabel(c))];
     for (const [label, value] of [["시", c.open], ["고", c.high], ["저", c.low], ["종", c.close], ["거래량", c.volume]]) {
       parts.push(el("span", "", label + " ", el("b", label === "거래량" ? "" : direction(value - base), number.format(value))));
     }
     const events = groups.get(c.turn);
     if (events?.length) {
-      const primary = events[0], tone = eventTone(primary), dot = el("b", tone === "flat" ? "" : tone, "●");
+      const primary = events[0], tone = eventMarkerTone(primary), dot = el("b", tone === "up" || tone === "down" ? tone : "", "●");
       dot.setAttribute?.("aria-hidden", "true");
       if (tone === "flat" && dot.style) dot.style.color = "var(--muted)";
       const kind = !primary.stockId || primary.category === "macro" ? "시장" : primary.category === "dividend" ? "배당" : "뉴스";
@@ -202,7 +225,7 @@ export function createChartController({ canvas, legendEl, rangeButtons = [], ran
     visible.forEach((c, i) => {
       const event = groups.get(c.turn)?.[0];
       if (!event) return;
-      Object.assign(ctx, { globalAlpha: 0.9, fillStyle: ({ ...tones, flat: muted })[eventTone(event)] });
+      Object.assign(ctx, { globalAlpha: 0.9, fillStyle: ({ ...tones, flat: muted })[eventMarkerTone(event)] });
       ctx.beginPath();
       ctx.arc(x(i), m.priceBottom - 5, clamp(m.slot * 0.3, 1.5, 3), 0, Math.PI * 2);
       ctx.fill();
@@ -225,7 +248,7 @@ export function createChartController({ canvas, legendEl, rangeButtons = [], ran
       if (hoverY !== null) line(left, snap(hoverY), right, snap(hoverY), muted);
       ctx.setLineDash([]);
       if (hoverY !== null) pill(right + 2, hoverY, m.axisWidth - 2, price(m.priceAt(hoverY), m.decimals), ink, panel);
-      const label = turnText(visible[local].turn), w = measure(label, tagFont) + 12;
+      const label = candleLabel(visible[local], "dot"), w = measure(label, tagFont) + 12;
       tag = { label, w, x: clamp(x(local) - w / 2, 0, width - w) };
     }
     for (const label of m.xLabels) {

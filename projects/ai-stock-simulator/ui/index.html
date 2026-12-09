@@ -15,11 +15,17 @@
       <div class="topbar-brand-group">
         <strong class="brand"> <span class="brand-mark" aria-hidden="true"></span> <span>AI Stock Simulator</span> </strong>
         <span id="mode-badge" class="badge mode-badge">UI 데모 모드</span>
+        <div id="sim-mode-switch" class="mode-switch" role="group" aria-label="시뮬레이션 모드" hidden>
+          <button type="button" data-sim-mode="virtual" aria-pressed="true">가상 시장</button>
+          <button type="button" data-sim-mode="historical" aria-pressed="false">실제 역사 (2016~2025)</button>
+        </div>
       </div>
       <div class="topbar-controls">
         <div class="sim-status" aria-label="시뮬레이션 진행 상태"> <span id="turn" class="turn-pill"></span> <span id="market-phase" class="phase-pill"></span> </div>
         <div class="sim-actions" role="group" aria-label="시뮬레이션 제어">
           <button id="btn-next-turn" class="ctrl-btn primary" type="button">다음 턴</button>
+          <button id="btn-jump-3m" class="ctrl-btn" type="button" data-jump-turns="3" hidden>+3개월</button>
+          <button id="btn-jump-1y" class="ctrl-btn" type="button" data-jump-turns="12" hidden>+1년</button>
           <button id="btn-auto-play" class="ctrl-btn" type="button" aria-pressed="false">자동 진행</button>
           <label class="speed-select-wrap"><span class="visually-hidden">자동 진행 속도</span>
             <select id="auto-speed" class="ctrl-select" aria-label="자동 진행 속도"> <option value="2000" selected>1x</option> <option value="1000">2x</option> <option value="400">5x</option> </select></label>
@@ -36,6 +42,22 @@
   </div>
   <main class="wrap layout">
     <div class="detail">
+      <section id="scorecard-panel" class="panel scorecard-panel" aria-labelledby="scorecard-title" hidden>
+        <div class="scorecard-head">
+          <div class="scorecard-title-group">
+            <span class="scorecard-kicker">라운드 종료</span>
+            <h2 id="scorecard-title">투자 성적표</h2>
+            <span id="scorecard-period" class="badge scorecard-period"></span>
+          </div>
+          <div class="scorecard-actions">
+            <button id="btn-scorecard-retry" class="ctrl-btn primary" type="button">다시 도전하기</button>
+            <button id="btn-scorecard-switch" class="ctrl-btn" type="button" hidden></button>
+          </div>
+        </div>
+        <dl id="scorecard-hero" class="scorecard-hero"></dl>
+        <div id="scorecard-benchmark" class="scorecard-benchmark" hidden></div>
+        <dl id="scorecard-stats" class="scorecard-stats"></dl>
+      </section>
       <section class="panel quote" aria-labelledby="quote-name">
         <div class="quote-head">
           <div class="quote-title-group"> <h1 id="quote-name"></h1> <span id="quote-code" class="badge code-badge"></span> <span id="quote-sector" class="badge sector-badge"></span> </div>
@@ -86,6 +108,10 @@
         </section>
         <section class="panel account" aria-labelledby="account-title">
           <div class="panel-head"> <h2 id="account-title">내 계좌</h2> <span class="note">실시간 평가</span> </div>
+          <figure class="equity-trend">
+            <figcaption class="equity-trend-head"> <span class="equity-trend-title">총자산 추이</span> <span id="equity-meta" class="equity-meta" aria-live="off"></span> </figcaption>
+            <canvas id="equity-chart" class="equity-chart" role="img" aria-label="총자산 추이 차트"></canvas>
+          </figure>
           <dl class="asset-list">
             <div class="lead"> <dt>총자산</dt> <dd id="acc-equity"></dd> </div>
             <div><dt>총 손익</dt><dd id="acc-total-pnl"></dd></div>
@@ -117,14 +143,14 @@
         </div>
         <div id="panel-open-orders" class="tab-panel" role="tabpanel" aria-labelledby="tab-open-orders" hidden>
           <div id="open-orders-table" class="table-scroll"><table class="data-table">
-              <thead><tr><th scope="col">턴</th> <th scope="col">종목</th> <th scope="col">구분</th> <th scope="col" class="num">지정가</th> <th scope="col" class="num">수량</th> <th scope="col" class="num">묶인 금액/수량</th> <th scope="col" class="action-col">관리</th></tr></thead>
+              <thead><tr><th scope="col" data-when-col>턴</th> <th scope="col">종목</th> <th scope="col">구분</th> <th scope="col" class="num">지정가</th> <th scope="col" class="num">수량</th> <th scope="col" class="num">묶인 금액/수량</th> <th scope="col" class="action-col">관리</th></tr></thead>
               <tbody id="open-orders-body"></tbody>
             </table></div>
           <p id="open-orders-empty" class="empty-state" hidden>미체결 주문이 없습니다. 현재 호가보다 유리한 지정가 주문은 체결 전까지 이곳에 표시됩니다.</p>
         </div>
         <div id="panel-history" class="tab-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
           <div id="history-table" class="table-scroll"><table class="data-table">
-              <thead><tr><th scope="col">턴</th> <th scope="col">구분</th> <th scope="col">종목</th> <th scope="col" class="num">단가</th> <th scope="col" class="num">수량</th> <th scope="col" class="num">수수료·세금</th> <th scope="col" class="num">정산금액</th> <th scope="col" class="num">실현손익</th></tr></thead>
+              <thead><tr><th scope="col" data-when-col>턴</th> <th scope="col">구분</th> <th scope="col">종목</th> <th scope="col" class="num">단가</th> <th scope="col" class="num">수량</th> <th scope="col" class="num">수수료·세금</th> <th scope="col" class="num">정산금액</th> <th scope="col" class="num">실현손익</th></tr></thead>
               <tbody id="history-body"></tbody>
             </table></div>
           <p id="history-empty" class="empty-state" hidden>거래 및 배당 내역이 아직 없습니다.</p>
@@ -137,9 +163,10 @@
             <button type="button" data-news-filter="all" aria-pressed="true">전체</button>
             <button type="button" data-news-filter="selected" aria-pressed="false">현재 종목</button>
             <button type="button" data-news-filter="holdings" aria-pressed="false">보유 종목</button>
+            <button type="button" data-news-filter="macro" aria-pressed="false">시장·거시</button>
           </div>
         </div>
-        <p>AI 생성은 연결하지 않았습니다. 선택 종목에 예제 호재·악재를 번갈아 반영합니다.</p>
+        <p id="news-desc" class="news-desc">AI 생성은 연결하지 않았습니다. 선택 종목에 예제 호재·악재를 번갈아 반영합니다.</p>
         <button id="btn-sample-news" type="button">선택 종목에 예제 뉴스 반영</button>
         <div id="news-list" class="news-list"></div>
         <p id="news-empty" class="empty-state" hidden>표시할 시장 이벤트가 없습니다.</p>
@@ -192,7 +219,7 @@
       <section class="panel watchlist" aria-labelledby="market-title">
         <div class="panel-head">
           <div class="watchlist-title-wrap"> <h2 id="market-title">관심 종목</h2> <span id="watchlist-count" class="tab-count">0</span> </div>
-          <span class="note">이전 턴 대비</span>
+          <span id="watchlist-note" class="note">이전 턴 대비</span>
         </div>
         <div class="watchlist-controls">
           <input id="stock-search" class="search-input" type="search" placeholder="종목명·코드·업종 검색" aria-label="종목 검색" autocomplete="off">

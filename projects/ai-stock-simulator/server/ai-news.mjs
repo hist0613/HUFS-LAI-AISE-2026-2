@@ -102,6 +102,9 @@ export class NewsDesk {
 
   // 뉴스 한 건을 만들어 지금 턴에 반영한다. 반환: { news, source: "ai" | "example", reason? }
   async publish({ stockId } = {}) {
+    if (this.market.simulationMode === "historical") {
+      throw new GameError("실제 역사 리플레이 모드에서는 임의 AI 뉴스를 발행하지 않습니다.");
+    }
     const stocks = this.market.stocks.map((s) => ({ id: s.id, name: s.name, sector: s.sector, price: this.market.price(s) }));
     const stockIds = stocks.map((stock) => stock.id);
     if (stockId !== undefined && !stockIds.includes(stockId)) throw new TypeError("등록된 종목 ID가 필요합니다.");
@@ -127,6 +130,7 @@ export class NewsDesk {
 
   // 턴이 넘어간 뒤 chance 확률로 AI 뉴스를 발행한다. 응답을 기다리지 않도록 Promise만 돌려준다.
   afterTurn() {
+    if (this.market.simulationMode === "historical") return null;
     if (!this.writer || this.pending || this.market.marketPhase === "CLOSED") return null;
     if (this.random() >= this.chance) return null;
     this.pending = this.publish()

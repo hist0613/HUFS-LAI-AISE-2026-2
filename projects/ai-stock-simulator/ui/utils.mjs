@@ -62,3 +62,24 @@ export function maxBuyQuantity({ availableCash, unitPrice, commissionRate = 0 })
 
 const compact = format({ notation: "compact", maximumFractionDigits: 1 });
 export const formatCompactVolume = (value) => compact.format(value);
+
+// ── 실제 역사 리플레이(월봉) 날짜 ──
+export const isHistoricalState = (state) => state?.simulationMode === "historical";
+// "2016-12" 또는 "2016-12-05" → "2016.12"
+export function formatYearMonth(date) {
+  const match = typeof date === "string" ? /^(\d{4})-(\d{2})/.exec(date) : null;
+  return match ? `${match[1]}.${match[2]}` : "";
+}
+// 시나리오 시작 월(turn 1)을 기준으로 턴 번호를 "YYYY-MM"으로 바꾼다. 시나리오가 없으면 null.
+export function dateOfTurn(scenario, turn) {
+  const match = typeof scenario?.startDate === "string" ? /^(\d{4})-(\d{2})/.exec(scenario.startDate) : null;
+  if (!match || !Number.isFinite(turn)) return null;
+  const index = Number(match[1]) * 12 + Number(match[2]) - 1 + turn - 1;
+  return `${Math.floor(index / 12)}-${String(index % 12 + 1).padStart(2, "0")}`;
+}
+// 경과 개월 수 → "9년", "1년 6개월", "8개월"
+export function formatMonthSpan(months) {
+  if (!(months > 0)) return "0개월";
+  const years = Math.floor(months / 12), rest = months % 12;
+  return [years ? `${years}년` : "", rest ? `${rest}개월` : ""].filter(Boolean).join(" ");
+}

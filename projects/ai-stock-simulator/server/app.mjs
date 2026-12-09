@@ -3,6 +3,7 @@ import express from "express";
 import { Market, GameError } from "./market.mjs";
 import { createContractRouter } from "./contract-routes.mjs";
 
+const MAX_TURN_STEP = 120;
 const uiDir = fileURLToPath(new URL("../ui/", import.meta.url));
 
 // 서버 앱을 만든다. 실행(index.mjs)과 분리해 두어 테스트에서 따로 띄울 수 있다.
@@ -23,16 +24,17 @@ export function createApp({ market = new Market(), newsDesk = null } = {}) {
   });
 
   // 100만 원으로 다시 시작. 본문 { "seed": 123 }을 주면 같은 시장을 재현한다.
+  // { "simulationMode": "historical" }이면 2016~2025 실제 역사 리플레이로 시작한다 (없으면 지금 모드 유지).
   app.post("/api/game/reset", (req, res) => {
-    market.reset({ seed: req.body?.seed ?? Date.now() });
+    market.reset({ seed: req.body?.seed ?? Date.now(), simulationMode: req.body?.simulationMode });
     res.json({ game: market.snapshot() });
   });
 
-  // 턴 넘기기. 본문 { "count": 3 }으로 여러 턴을 한 번에 넘길 수 있다 (최대 100).
+  // 턴 넘기기. 본문 { "count": 3 }으로 여러 턴을 한 번에 넘길 수 있다 (최대 120 = 역사 리플레이 10년).
   app.post("/api/turns", (req, res) => {
     const count = req.body?.count ?? 1;
-    if (!Number.isSafeInteger(count) || count < 1 || count > 100) {
-      throw new GameError("count는 1~100 사이의 정수여야 합니다.");
+    if (!Number.isSafeInteger(count) || count < 1 || count > MAX_TURN_STEP) {
+      throw new GameError(`count는 1~${MAX_TURN_STEP} 사이의 정수여야 합니다.`);
     }
     if (count > market.remainingTurns()) {
       throw new GameError(`남은 턴은 ${market.remainingTurns()}턴입니다.`);

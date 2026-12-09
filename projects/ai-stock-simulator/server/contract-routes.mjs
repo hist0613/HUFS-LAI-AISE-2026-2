@@ -3,6 +3,10 @@
 import { Router } from "express";
 import { GameError } from "./market.mjs";
 import { toContractState } from "./contract.mjs";
+import { HISTORICAL_SIMULATION_MODE, VIRTUAL_SIMULATION_MODE } from "./historical-data.mjs";
+
+const MAX_TURN_STEP = 120; // 역사 리플레이 10년(120개월)을 한 번에 넘길 수 있다
+const SIMULATION_MODES = [VIRTUAL_SIMULATION_MODE, HISTORICAL_SIMULATION_MODE];
 
 export function createContractRouter(market, { newsDesk = null } = {}) {
   const router = Router();
@@ -34,10 +38,22 @@ export function createContractRouter(market, { newsDesk = null } = {}) {
   });
 
   // 한 턴 진행. 이번 턴에 체결된 대기 주문, 배당, 이벤트를 함께 준다.
+  // 본문 { "count": 12 }로 여러 턴(역사 리플레이는 여러 달)을 한 번에 넘긴다.
+  // { "clampToEnd": true }면 남은 턴보다 많이 요청해도 마지막 턴까지만 넘긴다.
   router.post("/turns", (req, res) => {
+    const { count = 1, clampToEnd = false } = req.body ?? {};
+    if (!Number.isSafeInteger(count) || count < 1 || count > MAX_TURN_STEP) {
+      throw new GameError(`count는 1~${MAX_TURN_STEP} 사이의 정수여야 합니다.`);
+    }
+    const left = market.remainingTurns();
+    if (market.marketPhase === "CLOSED" || left === 0) market.advanceTurn(); // 장마감 오류를 그대로 던진다
+    if (!clampToEnd && count > left) throw new GameError(`남은 턴은 ${left}턴입니다.`);
+    const steps = Math.min(count, left);
+    const prevTurn = market.turn;
     const pending = market.snapshot().orders;
-    market.advanceTurn();
-    newsDesk?.afterTurn(); // 확률로 AI 뉴스 발행. 응답을 기다리지 않아 다음 상태 조회에서 보인다.
+    for (let i = 0; i < steps; i += 1) market.advanceTurn();
+    // 확률로 AI 뉴스 발행. 응답을 기다리지 않아 다음 상태 조회에서 보인다. 여러 턴 건너뛰기와 역사 리플레이에서는 쓰지 않는다.
+    if (steps === 1 && market.simulationMode === VIRTUAL_SIMULATION_MODE) newsDesk?.afterTurn();
     const game = market.snapshot();
     const next = toContractState(game);
     const remaining = new Set(game.orders.map((order) => order.id));
@@ -48,24 +64,49 @@ export function createContractRouter(market, { newsDesk = null } = {}) {
         ...order, id: String(order.id), status: "FILLED",
         stockName: next.stocks.find((stock) => stock.id === order.stockId)?.name ?? order.stockId,
       }));
+    const advanced = (entry) => entry.turn > prevTurn && entry.turn <= next.turn;
     res.json({
       ok: true,
-      events: next.events.filter((event) => event.turn === next.turn),
+      steps,
+      events: next.events.filter(advanced),
       filledOrders,
-      dividends: next.history.filter((entry) => entry.type === "DIVIDEND" && entry.turn === next.turn),
+      dividends: next.history.filter((entry) => entry.type === "DIVIDEND" && advanced(entry)),
       state: next,
     });
   });
 
-  // 100만 원으로 다시 시작. 본문 { "seed": 123 }을 주면 같은 시장을 재현한다.
+  // 다시 시작. 본문 { "seed": 123 }을 주면 같은 시장을 재현한다.
+  // { "simulationMode": "historical" }(또는 "mode")로 모드를 바꿔 시작할 수 있다. 없으면 지금 모드를 유지한다.
   router.post("/reset", (req, res) => {
-    market.reset({ seed: req.body?.seed ?? Date.now() });
+    const { seed, simulationMode, mode } = req.body ?? {};
+    const requested = simulationMode ?? (SIMULATION_MODES.includes(mode) ? mode : undefined);
+    market.reset({ seed: seed ?? Date.now(), simulationMode: requested });
     res.json({ ok: true, state: state() });
+  });
+
+  // 모드 전환: { "simulationMode": "virtual" | "historical", "seed"?: 123 }. 새 게임으로 시작한다.
+  router.post("/mode", (req, res) => {
+    const { simulationMode, seed } = req.body ?? {};
+    if (!SIMULATION_MODES.includes(simulationMode)) {
+      throw new GameError("simulationMode는 virtual 또는 historical이어야 합니다.");
+    }
+    market.reset({ seed: seed ?? Date.now(), simulationMode });
+    res.json({
+      ok: true,
+      simulationMode,
+      message: simulationMode === HISTORICAL_SIMULATION_MODE
+        ? "실제 역사 리플레이(2016~2025)로 시작했습니다."
+        : "가상 시장으로 시작했습니다.",
+      state: state(),
+    });
   });
 
   // AI 뉴스 한 건을 만들어 지금 턴에 반영한다. 본문 { "stockId": "samsong" }은 선택.
   // AI를 못 쓰면 예제 뉴스로 대신하고 code "EXAMPLE"로 알려 준다.
   router.post("/news/generate", async (req, res) => {
+    if (market.simulationMode === HISTORICAL_SIMULATION_MODE) {
+      throw new GameError("실제 역사 리플레이 모드에서는 임의 AI 뉴스를 발행하지 않습니다.");
+    }
     if (!newsDesk) throw new GameError("뉴스 생성 기능이 꺼져 있습니다.", 503);
     const { news, source, reason } = await newsDesk.publish({ stockId: req.body?.stockId });
     const next = state();

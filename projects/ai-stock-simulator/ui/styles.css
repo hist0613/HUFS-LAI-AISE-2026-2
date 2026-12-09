@@ -296,6 +296,78 @@ canvas { display: block; width: 100%; height: 340px; margin-top: 6px; touch-acti
 .stock-quote { flex: none; display: grid; justify-items: end; font-weight: 700; font-size: 0.9375rem; }
 .stock-quote small { font-size: 0.75rem; font-weight: 600; }
 
+/* ── 모드 전환 (가상 시장 ↔ 실제 역사 리플레이) ── */
+.mode-switch { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--surface); }
+.mode-switch button { padding: 4px 11px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; transition: background-color 0.12s ease, color 0.12s ease; }
+.mode-switch button:hover { color: var(--ink); }
+.mode-switch button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-sm); cursor: default; }
+.mode-switch button[data-sim-mode="historical"][aria-pressed="true"] { color: var(--info); }
+.ctrl-btn[data-jump-turns] { font-variant-numeric: tabular-nums; }
+
+/* ── 실제 과거 뉴스 ── */
+.news-desc { margin-top: 6px; color: var(--muted); font-size: 0.8125rem; line-height: 1.45; }
+#btn-sample-news { margin-top: 10px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 0.8125rem; font-weight: 600; }
+#btn-sample-news:hover:not(:disabled) { border-color: var(--muted); }
+#btn-sample-news:disabled { opacity: 0.45; }
+.news-publisher { background: var(--info-tint); color: var(--info); }
+.news-card.is-latest .news-publisher { background: var(--panel); }
+.news-link { color: inherit; text-decoration: none; }
+.news-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.news-link:visited { color: var(--muted); }
+.news-link-icon { color: var(--info); font-size: 0.8125rem; font-weight: 600; }
+
+/* ── 내 계좌: 총자산 추이 ── */
+.equity-trend { margin: 12px 0 0; padding: 10px 12px 6px; border-radius: 12px; background: var(--surface); }
+.equity-trend-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; font-size: 0.75rem; }
+.equity-trend-title { color: var(--muted); font-weight: 600; }
+.equity-meta { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.equity-meta[data-tone="up"] { color: var(--up); }
+.equity-meta[data-tone="down"] { color: var(--down); }
+canvas.equity-chart { height: 136px; margin-top: 4px; }
+
+/* ── 라운드 종료 투자 성적표 ── */
+.scorecard-panel { position: relative; overflow: hidden; border: 1.5px solid var(--info); background: linear-gradient(135deg, var(--info-tint), var(--panel) 55%); box-shadow: 0 6px 24px rgba(29, 99, 216, 0.12); }
+.scorecard-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.scorecard-title-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.scorecard-kicker { width: 100%; color: var(--info); font-size: 0.75rem; font-weight: 700; letter-spacing: 0.02em; }
+.scorecard-panel h2 { font-size: 1.375rem; letter-spacing: -0.02em; }
+.scorecard-period { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-sm); font-variant-numeric: tabular-nums; }
+.scorecard-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.scorecard-hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-top: 16px; }
+.scorecard-metric { padding: 12px 14px; border-radius: 12px; background: var(--panel); box-shadow: var(--shadow-sm); }
+.scorecard-metric dt { color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.scorecard-metric dd { display: grid; gap: 2px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.scorecard-metric strong { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; overflow-wrap: anywhere; }
+.scorecard-metric.lead strong { font-size: 1.5rem; }
+.scorecard-sub { color: var(--muted); font-size: 0.8125rem; font-weight: 600; }
+.scorecard-sub.up { color: var(--up); }
+.scorecard-sub.down { color: var(--down); }
+.scorecard-benchmark { display: grid; gap: 8px; margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: var(--panel); box-shadow: var(--shadow-sm); }
+.bench-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.bench-title { color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.bench-excess { font-variant-numeric: tabular-nums; }
+.bench-excess.up { background: var(--up-tint); color: var(--up); }
+.bench-excess.down { background: var(--down-tint); color: var(--down); }
+.bench-row { display: grid; grid-template-columns: minmax(110px, 0.9fr) minmax(0, 2fr) 84px; align-items: center; gap: 10px; font-size: 0.8125rem; }
+.bench-label { color: var(--muted); font-weight: 600; }
+.bench-row.mine .bench-label { color: var(--ink); }
+.bench-track { position: relative; height: 12px; border-radius: 999px; background: var(--surface); overflow: hidden; }
+.bench-zero { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--muted); opacity: 0.5; }
+.bench-bar { position: absolute; top: 2px; bottom: 2px; min-width: 2px; border-radius: 999px; }
+.bench-bar.up { background: var(--up-solid); }
+.bench-bar.down { background: var(--down-solid); }
+.bench-bar.flat { background: var(--muted); }
+.bench-row:not(.mine) .bench-bar { opacity: 0.45; }
+.bench-value { text-align: right; font-variant-numeric: tabular-nums; }
+.scorecard-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 16px; margin-top: 12px; padding: 4px 14px; border-radius: 12px; background: var(--panel); box-shadow: var(--shadow-sm); }
+.scorecard-stats > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding-block: 8px; border-bottom: 1px solid var(--line); font-size: 0.8125rem; }
+.scorecard-stats dt { color: var(--muted); white-space: nowrap; }
+.scorecard-stats dd { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+@media (prefers-color-scheme: dark) {
+  .scorecard-panel { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); }
+}
+
 @media (max-width: 1100px) {
   .layout { grid-template-columns: minmax(0, 1fr) 320px; }
   .lower { grid-template-columns: minmax(0, 1fr); }
@@ -319,6 +391,13 @@ canvas { display: block; width: 100%; height: 340px; margin-top: 6px; touch-acti
   .stock { padding-inline: 18px; }
   .stock-list { max-height: 320px; }
   canvas { height: 260px; }
+  .topbar-brand-group { width: 100%; }
+  .mode-switch button { padding: 4px 9px; font-size: 0.75rem; }
+  .scorecard-panel h2 { font-size: 1.1875rem; }
+  .scorecard-actions { width: 100%; }
+  .scorecard-actions .ctrl-btn { flex: 1 1 auto; }
+  .bench-row { grid-template-columns: minmax(0, 1fr) 76px; }
+  .bench-row .bench-track { grid-column: 1 / -1; grid-row: 2; }
 }
 @media (max-width: 520px) {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 10px; }
@@ -327,4 +406,9 @@ canvas { display: block; width: 100%; height: 340px; margin-top: 6px; touch-acti
   .tabs { width: 100%; flex-wrap: nowrap; gap: 2px; }
   .tab-btn { flex: 1 1 auto; justify-content: center; gap: 4px; padding: 6px 6px; font-size: 0.75rem; white-space: nowrap; }
   .tab-count { min-width: 18px; height: 16px; padding: 0 4px; font-size: 0.6875rem; }
+  .scorecard-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .scorecard-metric { padding: 10px 12px; }
+  .scorecard-metric.lead { grid-column: 1 / -1; }
+  .scorecard-metric strong { font-size: 1.0625rem; }
+  .scorecard-metric.lead strong { font-size: 1.375rem; }
 }

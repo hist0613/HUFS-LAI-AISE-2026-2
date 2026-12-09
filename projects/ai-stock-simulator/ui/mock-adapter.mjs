@@ -47,6 +47,8 @@ function addCandle(stock, turn, impact, random) {
 
 export function createMockAdapter() {
   let state, seed, sequence = 0;
+  // 종목별 성적(실현 손익·배당·거래 여부). 화면 계약의 종목 필드를 늘리지 않도록 상태 밖에 둔다.
+  let stockStats = new Map(), tradeCount = 0, dividendCount = 0;
   const closedMessage = "시뮬레이션 라운드가 종료되었습니다.";
   const listeners = new Set();
   const findStock = stockId => state.stocks.find(stock => stock.id === stockId);
@@ -71,10 +73,49 @@ export function createMockAdapter() {
       stock.book = createBook(stock, random);
       return stock;
     });
-    state = { mode: "demo", turn: 1, maxTurns: 30, marketPhase: "OPEN", config, stocks,
+    stockStats = new Map(stocks.map(stock => [stock.id, { realizedPnl: 0, dividends: 0, traded: false }]));
+    state = { mode: "demo", simulationMode: "virtual", scenario: null, turn: 1, maxTurns: 30, marketPhase: "OPEN", config, stocks,
       account: { initialCash: config.initialCash, cash: config.initialCash, realizedPnl: 0, totalDividends: 0, totalFees: 0 },
-      openOrders: [], history: [], events: [] };
+      openOrders: [], history: [], events: [], equityHistory: [], scorecard: null };
+    tradeCount = 0;
+    dividendCount = 0;
     state.events.push(event("macro", null, "모의 시장 개장", "10개 종목의 첫 거래가 시작됐습니다.", 0));
+    valueAccount();
+  }
+
+  // 지금 턴의 평가금액을 기록한다. 같은 턴에 다시 부르면 그 턴 기록을 고쳐 쓴다 (서버와 같은 규칙).
+  function recordEquity() {
+    const { equity, cash, holdingsValue, initialCash } = state.account;
+    const point = { turn: state.turn, date: null, equity, cash, holdingsValue, returnRate: (equity - initialCash) / initialCash };
+    const history = state.equityHistory;
+    if (history.at(-1)?.turn === state.turn) history[history.length - 1] = point;
+    else history.push(point);
+  }
+
+  // 투자 성적표. 서버(server/market.mjs)의 scorecard와 같은 키를 쓴다. 가상 시장이라 날짜 기반 값은 null이다.
+  function scorecard() {
+    const account = state.account;
+    let peak = -Infinity, maxDrawdown = 0;
+    for (const point of state.equityHistory) {
+      peak = Math.max(peak, point.equity);
+      if (peak > 0) maxDrawdown = Math.min(maxDrawdown, (point.equity - peak) / peak);
+    }
+    const stockBreakdown = state.stocks
+      .filter(stock => stockStats.get(stock.id).traded || stock.holding > 0 || stockStats.get(stock.id).dividends > 0)
+      .map(stock => {
+        const { realizedPnl, dividends } = stockStats.get(stock.id);
+        const unrealizedPnl = (currentPrice(stock) - stock.averagePrice) * stock.holding;
+        return { stockId: stock.id, code: stock.code, name: stock.name, sector: stock.sector,
+          realizedPnl, unrealizedPnl, dividends, totalContribution: realizedPnl + unrealizedPnl + dividends };
+      })
+      .sort((a, b) => b.totalContribution - a.totalContribution);
+    return {
+      initialCash: account.initialCash, equity: account.equity, totalPnl: account.totalPnl, returnRate: account.returnRate,
+      realizedPnl: account.realizedPnl, unrealizedPnl: account.unrealizedPnl, totalDividends: account.totalDividends,
+      totalFees: account.totalFees, maxDrawdown, cagr: null, elapsedTurns: state.turn - 1, elapsedMonths: null,
+      tradeCount, dividendCount, benchmarkReturnRate: null,
+      bestStock: stockBreakdown[0] ?? null, worstStock: stockBreakdown.at(-1) ?? null, stockBreakdown,
+    };
   }
 
   function valueAccount() {
@@ -94,6 +135,8 @@ export function createMockAdapter() {
     account.unrealizedPnl = account.holdingsValue - account.holdingsCost;
     account.totalPnl = account.equity - account.initialCash;
     account.returnRate = account.totalPnl / account.initialCash;
+    recordEquity();
+    state.scorecard = scorecard();
   }
 
   function result(details) {
@@ -114,7 +157,10 @@ export function createMockAdapter() {
       stock.holding -= quantity;
       if (!stock.holding) stock.averagePrice = 0;
       account.realizedPnl += realizedPnl;
+      stockStats.get(stock.id).realizedPnl += realizedPnl;
     }
+    stockStats.get(stock.id).traded = true;
+    tradeCount += 1;
     account.totalFees += fee + tax;
     const trade = { id: id("trade"), turn: state.turn, type: side.toUpperCase(), stockId: stock.id,
       stockName: stock.name, price, quantity, gross, fee, tax, netAmount: net, realizedPnl };
@@ -157,6 +203,8 @@ export function createMockAdapter() {
     const price = Math.round(currentPrice(stock) * stock.dividendYield), gross = price * stock.holding;
     state.account.cash += gross;
     state.account.totalDividends += gross;
+    stockStats.get(stock.id).dividends += gross;
+    dividendCount += 1;
     const entry = { id: id("payout"), turn: state.turn, type: "DIVIDEND", stockId: stock.id, stockName: stock.name,
       price, quantity: stock.holding, gross, fee: 0, tax: 0, netAmount: gross, realizedPnl: 0 };
     state.history.unshift(entry);
@@ -199,12 +247,30 @@ export function createMockAdapter() {
       state.marketPhase = "CLOSED";
       state.openOrders.length = 0; // Unmatched limits expire at the end of the round.
     }
+    valueAccount(); // 이번 턴 평가금액을 기록한다
     return { ok: true, events: news, filledOrders, dividends };
+  }
+
+  // { count, clampToEnd }로 여러 턴을 한 번에 넘긴다 (서버 POST /turns와 같은 규칙).
+  function advanceMany({ count = 1, clampToEnd = false } = {}) {
+    if (state.turn >= state.maxTurns) return { ok: false, message: closedMessage };
+    const left = state.maxTurns - state.turn;
+    if (!Number.isSafeInteger(count) || count < 1) return { ok: false, code: "REJECTED", message: "count는 1 이상의 정수여야 합니다." };
+    if (!clampToEnd && count > left) return { ok: false, code: "REJECTED", message: `남은 턴은 ${left}턴입니다.` };
+    const steps = Math.min(count, left), merged = { ok: true, steps, events: [], filledOrders: [], dividends: [] };
+    for (let i = 0; i < steps; i++) {
+      const step = advance();
+      merged.events.unshift(...step.events);
+      merged.filledOrders.push(...step.filledOrders);
+      merged.dividends.unshift(...step.dividends);
+    }
+    return merged;
   }
 
   start();
   // 8턴 예시 계좌도 첫 체결부터 같은 규칙으로 생성한다.
   execute(state.stocks[0], "buy", state.stocks[0].book.asks[0][0], 2);
+  valueAccount();
   while (state.turn < 8) advance();
   valueAccount();
 
@@ -220,7 +286,9 @@ export function createMockAdapter() {
       state.openOrders.splice(index, 1);
       return result({ ok: true, message: "주문을 취소했습니다." });
     },
-    nextTurn: () => result(state.turn >= state.maxTurns ? { ok: false, message: closedMessage } : advance()),
+    nextTurn: (options) => result(options === undefined
+      ? state.turn >= state.maxTurns ? { ok: false, message: closedMessage } : advance()
+      : advanceMany(options)),
     resetGame() { start(); return result({ ok: true }); },
   };
 }

@@ -73,3 +73,13 @@ class MultiTargetRequest(TypedDict):
     files: list[ScannedFile]
     targets: list[TargetSpec]
     excerpts: list[Excerpt]
+
+
+class ExecutionResult(TypedDict):
+    """Target별 실행 결과. 실패해도 앞서 커밋된 작업의 기록 위치를 유지한다."""
+    output_root: str
+    journal_path: str
+    job_id: str
+    status: Literal["NOT_STARTED", "COMMITTED", "FAILED", "ROLLED_BACK"]
+    entries: list[JournalEntry]
+    message: str

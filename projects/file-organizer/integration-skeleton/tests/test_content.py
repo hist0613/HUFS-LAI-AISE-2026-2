@@ -67,8 +67,8 @@ class RequestTests(unittest.TestCase):
                 self.build()
 
     def test_missing_relative_and_file_roots_and_permission_failure(self):
-        with self.assertRaises(FileNotFoundError):
-            content.build_llm_request(self.files, str(self.root / "missing"), [])
+        # 수동 계획은 새 Target을 허용한다. 자동 감시 설정은 별도로 기존 폴더만 허용한다.
+        self.assertEqual(content.build_llm_request(self.files, str(self.root / "missing"), [])["output_dirs"], [])
         (self.root / "file").touch()
         for root in ("relative", str(self.root / "file")):
             with self.assertRaises(ValueError):
@@ -222,7 +222,9 @@ class ContentTests(unittest.TestCase):
             selected = select_files(files)
         excerpts = extract_excerpts(str(self.root), selected, allowed_ids=[files[0]["file_id"]], max_chars=3)
         request = build_llm_request(selected, str(self.root / "new-output"), excerpts)
-        self.assertEqual(request["files"], [{**files[0], "selected": True}])
+        metadata = {key: value for key, value in files[0].items() if key != "permissions"}
+        self.assertEqual(request["files"], [{**metadata, "selected": True}])
+        self.assertNotIn("permissions", request["files"][0])
         self.assertEqual(request["excerpts"], [{"file_id": files[0]["file_id"], "text": "inc", "error": None}])
 
     def test_directory_links_are_neither_read_nor_listed_in_request(self):

@@ -99,11 +99,14 @@ class GuiLaunchBindTests(unittest.TestCase):
 
     def test_main_gui_forwards_watchdog_source_output_and_auto_scan(self):
         argv = ["main.py", "--gui", "--source", "src", "--output", "out", "--auto-scan"]
-        with patch.object(os, "name", "nt"), patch("sys.argv", argv), patch("gui.launch") as mock_launch:
+        with patch.object(os, "name", "nt"), patch("sys.argv", argv), patch("gui.launch") as mock_launch, patch(
+            "app_session.AppSession"
+        ) as session:
+            session.return_value.acquire.return_value = True
             code = main.main()
         self.assertEqual(code, 0)
         mock_launch.assert_called_once_with(
-            demo=False, source_root="src", output_root="out", auto_scan=True
+            background=False, session=session.return_value, source_root="src", output_root="out", auto_scan=True
         )
 
     def test_gui_launch_signature_remains_backward_compatible(self):

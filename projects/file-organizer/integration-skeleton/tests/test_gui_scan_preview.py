@@ -66,17 +66,26 @@ class GuiScanPreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gui.toggle_file_selection("f_9999")
 
-    def test_on_preview_rules_validates_roots_and_creates_unapproved_plan(self):
+    def test_on_preview_validates_roots_and_creates_unapproved_plan(self):
         with self.assertRaises(ValueError):
             gui.on_preview("src", "out")
 
         gui.get_state()["files"] = make_files(selected=True)
         order: list[str] = []
         plan = make_plan(approved=False)
-        with patch("safety.validate_roots", side_effect=lambda *a: order.append("validate_roots")), patch(
-            "workflow.create_plan", side_effect=lambda *a, **kw: order.append("create_plan") or plan
-        ):
+        req = {"files": make_files(selected=True), "output_dirs": [], "excerpts": []}
+        gui.configure_options(llm_confirm_callback=lambda r: True)
+        with patch("safety.check_execution_support"), patch("content.build_llm_request", return_value=req), patch(
+            "safety.validate_roots", side_effect=lambda *a: order.append("validate_roots")
+        ), patch(
+            "workflow.create_plan", autospec=True,
+            side_effect=lambda *a, **kw: order.append("create_plan") or plan
+        ) as mock_create:
             gui.on_preview("src", "out")
+        mock_create.assert_called_once_with(
+            str(Path("src").resolve()), str(Path("out").resolve()),
+            gui.get_state()["files"], action="symlink", request=req, endpoint="", model="",
+        )
         self.assertEqual(order, ["validate_roots", "create_plan"])
         self.assertEqual(gui.get_state()["plan"], plan)
         self.assertFalse(gui.get_state()["plan"]["items"][0]["approved"])
@@ -86,7 +95,7 @@ class GuiScanPreviewTests(unittest.TestCase):
         req = {"files": make_files(selected=True), "output_dirs": [], "excerpts": []}
 
         # 본문 미허용 + 동의 거절 -> extract_excerpts 및 create_plan 미호출
-        gui.configure_options(method="llm", allow_excerpts=False, llm_confirm_callback=lambda r: False)
+        gui.configure_options(allow_excerpts=False, llm_confirm_callback=lambda r: False)
         with patch("safety.validate_roots"), patch("content.extract_excerpts") as mock_ext, patch(
             "content.build_llm_request", return_value=req
         ) as mock_build, patch("workflow.create_plan") as mock_create:
@@ -100,7 +109,6 @@ class GuiScanPreviewTests(unittest.TestCase):
         order: list[str] = []
         excerpts = [{"file_id": "f_0001", "text": "본문", "error": None}]
         gui.configure_options(
-            method="llm",
             allow_excerpts=True,
             allowed_excerpt_ids=["f_0001"],
             max_chars=300,

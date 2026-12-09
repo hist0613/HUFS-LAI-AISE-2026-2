@@ -23,7 +23,7 @@ def create_plan(
     """선택 파일 -> 미승인 계획. LLM request는 전송 동의 후에만 전달한다.
 
     rules/method 인자 없이 LLM만 호출한다. CLI/GUI는 요청별 전송 동의를 먼저 받는다.
-    실제 경로 경계 검증은 아직 safety 모듈에서 구현해야 한다.
+    safety는 읽기 전용 경계를 검사한다. TxF 지원 여부는 실행 단계에서 검사한다.
     """
     safety.validate_roots(source_root, output_root)
     if action not in ("symlink", "move"):
@@ -49,7 +49,7 @@ def create_plan(
 def prepare_review(plan: Plan) -> Plan:
     """초안/수정/불러온 계획 -> 경로·충돌을 재검사한 미승인 계획.
 
-    TODO(담당 모듈): safety 검증 본체. 이후 화면에서 최종 승인한다.
+    실행 환경이 없어도 경로·이름을 검토할 수 있다. 이후 화면에서 최종 승인한다.
     """
     unapproved: Plan = {**plan, "items": [{**item, "approved": False} for item in plan["items"]]}
     safety.validate_plan(unapproved)

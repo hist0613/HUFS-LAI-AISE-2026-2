@@ -107,7 +107,7 @@ class GuiExecHistoryTests(unittest.TestCase):
         self.assertIn(executor.MOVE_WARNING, warnings[-1])
         self.assertTrue(mock_exec.call_args.kwargs["move_confirmed"])
 
-    def test_on_execute_partial_failure_records_journal_path_and_propagates(self):
+    def test_on_execute_failure_records_journal_path_and_propagates(self):
         gui.get_state()["plan"] = make_plan(action="symlink", approved=True)
         gui.configure_options(journal_path="job.jsonl")
         journal_abs = str(Path("job.jsonl").resolve())
@@ -119,7 +119,7 @@ class GuiExecHistoryTests(unittest.TestCase):
                         gui.on_execute()
                 notice = gui.get_state()["last_notice"]
                 self.assertIn(journal_abs, notice)
-                self.assertIn("일부 작업", notice)
+                self.assertIn("TxF", notice)
 
     def test_on_history_reads_entries_and_flags_pending_jobs(self):
         with self.assertRaises(ValueError):
@@ -130,29 +130,29 @@ class GuiExecHistoryTests(unittest.TestCase):
             gui.on_history()
         mock_read.assert_called_once_with(str(Path("job.jsonl").resolve()))
         self.assertEqual(len(gui.get_state()["entries"]), 1)
-        self.assertIn("PENDING", gui.get_state()["last_notice"])
+        self.assertIn("자동 재개하지", gui.get_state()["last_notice"])
 
-    def test_resume_interrupted_job_handles_symlink_and_move_confirmation(self):
-        with patch("planner.load_plan", return_value=make_plan(action="symlink")), patch(
-            "executor.resume_job", return_value=[make_entry("COMMITTED")]
-        ) as mock_resume:
+    def test_resume_existing_commit_is_read_only_with_unapproved_plan(self):
+        plan = make_plan(action="move", approved=False)
+        with patch("planner.load_plan", return_value=plan), patch("os.path.lexists", return_value=True), patch(
+            "executor.resume_job", return_value=[]
+        ) as resume, patch("journal.read_entries", return_value=[make_entry()]), patch("executor.execute_plan") as execute:
             resumed = gui.resume_interrupted_job("plan.json", "job.jsonl")
-        self.assertFalse(mock_resume.call_args.kwargs["move_confirmed"])
+        resume.assert_called_once_with(plan, str(Path("job.jsonl").resolve()))
+        execute.assert_not_called()
         self.assertEqual(len(resumed), 1)
+        self.assertFalse(plan["items"][0]["approved"])
 
-        gui.configure_options(confirm_callback=lambda msg: False)
-        with patch("planner.load_plan", return_value=make_plan(action="move")), patch(
-            "executor.resume_job"
-        ) as mock_resume:
+    def test_resume_without_commit_reopens_plan_and_requires_item_approval(self):
+        plan = make_plan(action="move", approved=False)
+        with patch("planner.load_plan", return_value=plan), patch("os.path.lexists", return_value=False), patch(
+            "workflow.prepare_review", return_value=plan
+        ), patch("safety.check_execution_support"), patch("executor.resume_job") as resume, patch("executor.execute_plan") as execute:
             self.assertEqual(gui.resume_interrupted_job("plan.json", "job.jsonl"), [])
-        mock_resume.assert_not_called()
-
-        gui.configure_options(confirm_callback=lambda msg: True)
-        with patch("planner.load_plan", return_value=make_plan(action="move")), patch(
-            "executor.resume_job", return_value=[make_entry("COMMITTED")]
-        ) as mock_resume:
-            gui.resume_interrupted_job("plan.json", "job.jsonl")
-        self.assertTrue(mock_resume.call_args.kwargs["move_confirmed"])
+        resume.assert_not_called()
+        execute.assert_not_called()
+        self.assertFalse(gui.get_state()["plan"]["items"][0]["approved"])
+        self.assertIn("다시 검토", gui.get_state()["last_notice"])
 
     def test_on_rollback_updates_entries_and_highlights_conflict(self):
         with self.assertRaises(ValueError):

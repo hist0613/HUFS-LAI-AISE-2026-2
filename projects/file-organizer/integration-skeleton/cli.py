@@ -1,6 +1,7 @@
 """Role A/D: CLI 입출력. 함수 내부에서 분류/파일 실행 알고리즘을 만들지 않는다."""
 
 import copy
+import os
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -281,11 +282,6 @@ def review_plan(plan: Plan) -> Plan:
         else:
             _print_review_usage()
 
-    스캔/선택 → 규칙 또는 동의한 LLM 요청 → 계획 → 검토 → 실행.
-    계획 저장/불러오기, 기록 기반 재개/되돌리기도 같은 핵심 함수를 호출한다.
-    """
-    raise NotImplementedError("TODO: CLI 전체 흐름 연결")
-
 
 def run_plan(path: str, journal_path: str) -> None:
     """기존 분류기 없이 Plan JSON의 제안 목록을 미리보고 한 번 승인한다."""
@@ -469,19 +465,28 @@ def _handle_load_plan() -> None:
 
 
 def _handle_resume() -> None:
-    """중단된 작업의 계획과 기록을 확인한 뒤 재개한다."""
+    """완료 기록은 조회만 하고, 기록이 없으면 계획을 다시 검토·승인한다."""
     plan_path = str(Path(input("재개할 계획(JSON) 경로: ").strip()).resolve())
     journal_path = str(Path(input("기존 실행 기록(JSONL) 경로: ").strip()).resolve())
     loaded = planner.load_plan(plan_path)
-    _print_entries(journal.read_entries(journal_path))
+    if os.path.lexists(journal_path):
+        executor.resume_job(loaded, journal_path)
+        _print_entries(journal.read_entries(journal_path))
+        print("이미 완료된 작업입니다. 중복 실행하지 않습니다.")
+        return
+    print("커밋 기록이 없습니다. 실행할 계획을 다시 검토하고 승인하세요.")
+    reviewed = review_plan(workflow.prepare_review(loaded))
+    if not any(item["approved"] for item in reviewed["items"]):
+        print("승인된 항목이 없어 실행하지 않습니다.")
+        return
     move_confirmed = False
-    if any(item["action"] == "move" for item in loaded["items"]):
+    if any(item["action"] == "move" for item in reviewed["items"]):
         if not _confirm_move_warning("중단된 move 작업을 재개할까요? (y/N): "):
             print("재개가 취소되었습니다.")
             return
         move_confirmed = True
     try:
-        _print_entries(executor.resume_job(loaded, journal_path, move_confirmed=move_confirmed))
+        _print_entries(executor.resume_job(reviewed, journal_path, move_confirmed=move_confirmed))
     except (ValueError, OSError) as error:
         print(f"재개 중 오류 발생: {error}")
         print(f"일부 작업이 수행되었을 수 있습니다. 기록 경로: {journal_path} (rollback_job으로 원복 가능)")

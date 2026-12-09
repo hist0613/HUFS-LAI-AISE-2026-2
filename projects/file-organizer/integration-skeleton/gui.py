@@ -9,11 +9,12 @@ from typing import Any
 
 import content
 import executor
+import journal
 import planner
 import safety
 import scanner
 import workflow
-from models import Action, Excerpt, LLMRequest, Method, Plan, Rule, ScannedFile
+from models import Action, Excerpt, JournalEntry, LLMRequest, Method, Plan, Rule, ScannedFile
 
 
 def _default_state() -> dict[str, Any]:
@@ -34,6 +35,8 @@ def _default_state() -> dict[str, Any]:
         "model": "",
         "confirm_callback": None,
         "llm_confirm_callback": None,
+        "journal_path": "",
+        "last_notice": "",
     }
 
 
@@ -65,12 +68,15 @@ def configure_options(
     model: str = "",
     confirm_callback: Callable[[str], bool] | None = None,
     llm_confirm_callback: Callable[[LLMRequest], bool] | None = None,
+    journal_path: str | None = None,
 ) -> None:
     """탐색·분류·실행 옵션을 설정한다. move 모드는 선택 시 1차 경고 확인을 거친다."""
     if confirm_callback is not None:
         _STATE["confirm_callback"] = confirm_callback
     if llm_confirm_callback is not None:
         _STATE["llm_confirm_callback"] = llm_confirm_callback
+    if journal_path is not None:
+        _STATE["journal_path"] = journal_path
 
     chosen_action: Action = action
     if action == "move":
@@ -223,25 +229,83 @@ def load_saved_plan(path: str) -> Plan:
     return prepared
 
 
-def on_execute() -> None:
-    """화면의 승인 계획 -> 실행 결과 표시. TODO: executor.execute_plan 연결.
+def _require_journal_path(path: str | None = None) -> str:
+    """실행 기록(JSONL) 경로를 확인하고 절대 경로를 반환한다."""
+    raw = (_STATE["journal_path"] if path is None else path).strip()
+    if not raw:
+        raise ValueError("실행 기록(JSONL) 경로를 입력하세요.")
+    return str(Path(raw).resolve())
 
-    move 최종 경고 확인, 기록 저장 경로 선택. 실패/새 충돌은 재검토 안내.
-    """
-    raise NotImplementedError("TODO: 승인 계획 실행 연결")
+
+def on_execute() -> None:
+    """화면의 승인 계획 -> 실행 결과 표시 및 중복 실행 방지."""
+    plan: Plan | None = _STATE["plan"]
+    if plan is None or not any(item["approved"] for item in plan["items"]):
+        _STATE["last_notice"] = "승인된 계획 항목이 없어 실행하지 않습니다."
+        return
+
+    approved_items = [item for item in plan["items"] if item["approved"]]
+    action = approved_items[0]["action"]
+    move_confirmed = False
+    if action == "symlink":
+        safety.check_symlink_permission(plan["output_root"])
+    elif action == "move":
+        cb = _STATE["confirm_callback"]
+        if cb is None or not cb(executor.MOVE_WARNING):
+            _STATE["last_notice"] = "실제 이동(move) 최종 확인이 취소되었습니다."
+            return
+        move_confirmed = True
+
+    journal_path = _require_journal_path()
+    try:
+        entries = executor.execute_plan(plan, journal_path, move_confirmed=move_confirmed)
+    except (ValueError, OSError) as error:
+        _STATE["last_notice"] = (
+            f"실행 중 오류({error}). 일부 작업이 수행되었을 수 있습니다. 기록 경로: {journal_path}"
+        )
+        raise
+    _STATE["entries"] = entries
+    _STATE["plan"] = None
+    _STATE["last_notice"] = f"실행 완료: {len(entries)}건"
 
 
 def on_history() -> None:
-    """사용자가 선택한 기록 -> 이력 표 표시. TODO: journal.read_entries 연결.
+    """사용자가 선택한 기록 -> 이력 표 반영 및 중단 작업 안내."""
+    journal_path = _require_journal_path()
+    entries = journal.read_entries(journal_path)
+    _STATE["entries"] = entries
+    if any(entry["status"] == "PENDING" for entry in entries):
+        _STATE["last_notice"] = "중단된 PENDING 작업이 있습니다. 재개(resume)를 진행하세요."
+    else:
+        _STATE["last_notice"] = f"이력 {len(entries)}건을 조회했습니다."
 
-    이력에서 중단 작업을 선택하면 executor.resume_job에 저장 계획과 기록 전달.
-    """
-    raise NotImplementedError("TODO: 실행 이력과 중단 작업 재개 연결")
+
+def resume_interrupted_job(plan_path: str, journal_path: str) -> list[JournalEntry]:
+    """저장 계획과 기존 기록으로 중단된 작업을 재개한다."""
+    loaded = planner.load_plan(str(Path(plan_path).resolve()))
+    resolved_journal = _require_journal_path(journal_path)
+    move_confirmed = False
+    if any(item["action"] == "move" for item in loaded["items"]):
+        cb = _STATE["confirm_callback"]
+        if cb is None or not cb(executor.MOVE_WARNING):
+            _STATE["last_notice"] = "move 작업 재개가 취소되었습니다."
+            return []
+        move_confirmed = True
+    entries = executor.resume_job(loaded, resolved_journal, move_confirmed=move_confirmed)
+    _STATE["entries"] = entries
+    _STATE["last_notice"] = f"재개 완료: {len(entries)}건"
+    return entries
 
 
 def on_rollback() -> None:
-    """선택된 실행 이력 -> 원클릭 원복 결과. TODO: executor.rollback_job 연결."""
-    raise NotImplementedError("TODO: 선택 이력 되돌리기 연결")
+    """선택된 실행 이력 -> 보수적 원복 및 충돌 안내."""
+    journal_path = _require_journal_path()
+    entries = executor.rollback_job(journal_path)
+    _STATE["entries"] = entries
+    if any(entry["status"] == "CONFLICT" for entry in entries):
+        _STATE["last_notice"] = "원복 중 외부 변경(CONFLICT) 항목이 발견되어 보존했습니다."
+    else:
+        _STATE["last_notice"] = f"되돌리기 완료: {len(entries)}건"
 
 
 def launch(*, demo: bool = False) -> None:

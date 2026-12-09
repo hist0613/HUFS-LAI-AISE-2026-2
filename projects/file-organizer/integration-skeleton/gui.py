@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import folder_config
 from folder_settings import FolderSettings
+from watch_panel import WatchWindow
 
 
 def on_scan(source_root: str) -> None:
@@ -81,6 +82,9 @@ def launch(*, demo: bool = False) -> None:
         summary = tk.StringVar(root, value="기본 Source 0개 / Target 0개")
 
         def apply_folders(source_roots: list[str], output_roots: list[str]) -> None:
+            if ((source_roots != configured_sources or output_roots != configured_targets)
+                    and watch_window is not None and watch_window.winfo_exists()):
+                watch_window.configuration_changed()
             configured_sources[:] = source_roots
             configured_targets[:] = output_roots
             summary.set(f"기본 Source {len(source_roots)}개 / Target {len(output_roots)}개")
@@ -94,6 +98,7 @@ def launch(*, demo: bool = False) -> None:
                 apply_folders(config["source_roots"], config["output_roots"])
 
         settings_window: FolderSettings | None = None
+        watch_window: WatchWindow | None = None
 
         def open_settings() -> None:
             nonlocal settings_window
@@ -102,6 +107,14 @@ def launch(*, demo: bool = False) -> None:
                 return
             settings_window = FolderSettings(root, configured_sources, configured_targets, apply_folders)
 
+        def open_watch() -> None:
+            nonlocal watch_window
+            if watch_window is not None and watch_window.winfo_exists():
+                watch_window.lift()
+                return
+            watch_window = WatchWindow(root, lambda: (configured_sources[:], configured_targets[:]))
+
+        ttk.Button(root, text="신규 파일 감시", command=open_watch).pack(anchor="w", padx=10, pady=5)
         ttk.Button(root, text="기본 폴더 설정 · 트리에서 선택", command=open_settings).pack(anchor="w", padx=10, pady=5)
         ttk.Label(root, textvariable=summary).pack(anchor="w", padx=10)
         root.after_idle(lambda: invoke(restore_folders))

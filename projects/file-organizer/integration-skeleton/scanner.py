@@ -76,3 +76,34 @@ def scan_files(
     for number, file in enumerate(files, start=1):
         file["file_id"] = f"f_{number:04d}"
     return files
+
+
+def inspect_event_file(source_root: str, file_path: str, *, recursive: bool = False,
+                       exclude_dirs: tuple[str, ...] = ()) -> tuple[ScannedFile, os.stat_result] | None:
+    """이벤트 파일 하나만 검사한다. 전체 스캔과 같은 숨김·시스템·재분석 지점 정책."""
+    root, path = Path(source_root), Path(file_path)
+    if not root.is_absolute() or not path.is_absolute():
+        raise ValueError("이벤트 경로는 절대 경로여야 합니다")
+    root = root.resolve(strict=True)
+    relative = path.relative_to(root)
+    _excluded_path(relative.as_posix())
+    if not recursive and len(relative.parts) != 1:
+        return None
+    excluded = {_excluded_path(value) for value in exclude_dirs}
+    if any(relative.is_relative_to(value) for value in excluded):
+        return None
+    current = root
+    for part in relative.parts:
+        if part.startswith(".") or part.casefold() == "desktop.ini":
+            return None
+        current /= part
+        metadata = current.lstat()
+        if stat.S_ISLNK(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & _EXCLUDED_ATTRIBUTES:
+            return None
+    if not stat.S_ISREG(metadata.st_mode) or not path.resolve(strict=True).is_relative_to(root):
+        return None
+    mtime = datetime.fromtimestamp(metadata.st_mtime, timezone.utc)
+    file: ScannedFile = {"file_id": "", "rel_path": relative.as_posix(), "name": path.name,
+                         "ext": path.suffix.lower(), "size_bytes": metadata.st_size,
+                         "mtime": mtime.isoformat(timespec="seconds").replace("+00:00", "Z"), "selected": False}
+    return file, metadata

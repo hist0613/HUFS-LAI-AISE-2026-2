@@ -1,4 +1,4 @@
-"""실행 진입점. --demo는 Mock 흐름, 일반 --gui/--cli는 미구현 스켈레톤."""
+"""실행 진입점. GUI·백그라운드 감시와 파일 작업 없는 Mock 데모를 구분한다."""
 
 import argparse, os
 from pathlib import Path
@@ -10,13 +10,38 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gui", action="store_true", help="GUI 기본 화면 열기")
     mode.add_argument("--cli", nargs=2, metavar=("SOURCE", "OUTPUT"), help="CLI 연결 지점")
+    mode.add_argument("--background", action="store_true", help="저장된 폴더를 창 없이 감시 (로그인 자동 시작 등록 아님)")
+    mode.add_argument("--stop-background", action="store_true", help="실행 중 GUI와 감시를 완전히 종료")
     parser.add_argument("--demo", action="store_true", help="Mock 데이터로 실행 (실제 파일 작업 없음)")
     args = parser.parse_args()
-    if args.demo and args.cli:
-        parser.error("--demo는 고정 샘플을 사용합니다. --cli 경로 옵션을 빼주세요.")
+    if args.demo and (args.cli or args.background or args.stop_background):
+        parser.error("--demo는 --cli, --background, --stop-background와 함께 사용할 수 없습니다.")
 
     not_headless = os.name != "posix" or os.environ.get("DISPLAY") is not None
-    if args.gui and not_headless:
+    if not args.demo and (args.gui or args.background or args.stop_background):
+        from app_session import AppSession
+
+        session = AppSession()
+        try:
+            if not session.acquire():
+                if not args.background:
+                    session.send("quit" if args.stop_background else "show")
+                print("기존 프로그램에 요청했습니다. 종료 중이면 정리가 끝날 때까지 기다리세요.")
+                return 0
+            if args.stop_background:
+                print("실행 중인 프로그램이 없습니다.")
+                return 0
+            if not not_headless:
+                print("감시 승인 창을 표시할 데스크톱 환경이 필요합니다.")
+                return 1
+            from gui import launch
+            launch(background=args.background, session=session)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"프로그램 실행 실패: {error}")
+            return 1
+        finally:
+            session.close()
+    elif args.gui and not_headless:
         from gui import launch
 
         launch(demo=args.demo)

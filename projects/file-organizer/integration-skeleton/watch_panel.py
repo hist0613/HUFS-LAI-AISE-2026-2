@@ -48,6 +48,7 @@ class WatchWindow(tk.Toplevel):
         self.configuration = configuration
         self.phase = "stopped"
         self.closed = False
+        self.session_thread: threading.Thread | None = None
         self.notices = queue.Queue()
         self.stop_requested = threading.Event()
         self.ready: dict[tuple[str, str], WatchNotice] = {}
@@ -95,8 +96,9 @@ class WatchWindow(tk.Toplevel):
         self.recursive_box.configure(state="disabled")
         self.status.set("감시 시작 중…")
         # Tk 객체를 작업 스레드에 넘기지 않는다.
-        threading.Thread(target=run_session, args=(sources[:], targets[:], self.recursive.get(),
-                         self.stop_requested, self.notices), daemon=True, name="japa-watch-session").start()
+        self.session_thread = threading.Thread(target=run_session, args=(sources[:], targets[:], self.recursive.get(),
+                         self.stop_requested, self.notices), daemon=True, name="japa-watch-session")
+        self.session_thread.start()
 
     def stop(self) -> None:
         self.invalidate_review()

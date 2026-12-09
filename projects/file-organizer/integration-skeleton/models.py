@@ -60,3 +60,16 @@ class JournalEntry(TypedDict):
     timestamp: str
     created_dirs: list[str]
     message: str
+
+
+class TargetSpec(TypedDict):
+    target_id: str
+    name: str
+    output_dirs: list[str]
+
+
+class MultiTargetRequest(TypedDict):
+    # Source 하나의 파일 묶음. 다른 Source에서 재사용되는 file_id와 섞지 않는다.
+    files: list[ScannedFile]
+    targets: list[TargetSpec]
+    excerpts: list[Excerpt]

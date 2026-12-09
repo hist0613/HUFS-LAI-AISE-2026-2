@@ -1,9 +1,12 @@
 """공유 연결 코드. CLI/GUI는 같은 함수를 쓰고 분류 알고리즘을 갖지 않는다."""
 
+from pathlib import Path
+
 import classifier
 import planner
 import safety
-from models import Action, LLMRequest, Plan, ScannedFile
+import target_request
+from models import Action, LLMRequest, MultiTargetRequest, Plan, ScannedFile
 
 
 def create_plan(
@@ -52,3 +55,34 @@ def prepare_review(plan: Plan) -> Plan:
     prepared = planner.resolve_conflicts(unapproved)
     safety.validate_plan(prepared)
     return prepared
+
+
+def create_target_plans(source_root: str, output_roots: list[str], files: list[ScannedFile], *,
+                        request: MultiTargetRequest, reviewed_targets: dict[str, str],
+                        action: Action = "symlink", endpoint: str = "",
+                        model: str = "") -> tuple[list[Plan], list[str]]:
+    """전송 동의된 요청 -> Target별 미승인 Plan과 분류 보류 ID. 파일 실행은 하지 않는다.
+
+    reviewed_targets는 요청 검토 시 보관한 로컬 ID/절대 경로 매핑이며 서버에 보내지 않는다.
+    여러 Source는 각각 호출하며 실행은 직렬 큐에서 재검증해야 한다. safety 구현은
+    기존 담당 모듈을 사용한다. 새로운 Target ID는 Plan에 넣지 않고 output_root로 해석한다.
+    """
+    if action not in ("symlink", "move"):
+        raise ValueError("지원하지 않는 실행 방식")
+    current, mapping = target_request.build_target_request(source_root, files, output_roots, request["excerpts"])
+    source_root = str(Path(source_root).resolve(strict=True))
+    if request != current or reviewed_targets != mapping:
+        raise ValueError("선택 파일 또는 Target 후보가 변경되었습니다. 다시 검토하고 전송에 동의하세요")
+    for output_root in mapping.values():
+        safety.validate_roots(source_root, output_root)
+    groups = classifier.classify_targets(request, endpoint=endpoint, model=model)
+    selected = {file["file_id"]: file for file in current["files"]}
+    plans: list[Plan] = []
+    assigned: set[str] = set()
+    for target_id, items in groups.items():
+        plan: Plan = {"source_root": source_root, "output_root": mapping[target_id],
+                      "files": [selected[item["file_id"]] for item in items],
+                      "items": [{**item, "action": action, "approved": False} for item in items]}
+        plans.append(prepare_review(plan))
+        assigned.update(item["file_id"] for item in items)
+    return plans, [file_id for file_id in selected if file_id not in assigned]

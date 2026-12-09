@@ -1,5 +1,7 @@
 """Role D: tkinter 기본 화면과 이벤트 자리. 처리 로직은 공통 핵심 모듈에 둔다."""
 
+from __future__ import annotations
+
 import copy
 import tkinter as tk
 from collections.abc import Callable
@@ -14,6 +16,7 @@ import planner
 import safety
 import scanner
 import workflow
+from folder_preview import show_folder_preview
 from models import Action, Excerpt, JournalEntry, LLMRequest, Method, Plan, Rule, ScannedFile
 
 
@@ -471,6 +474,19 @@ def launch(
     root.title("자동 파일 정리 — " + ("MOCK 데모 (실제 작업 없음)" if demo else "통합 스켈레톤"))
     root.geometry("900x600")
     source, output = tk.StringVar(value=source_root), tk.StringVar(value=output_root)
+
+    def preview_folder(variable: tk.StringVar) -> None:
+        folder = variable.get()
+        if not folder.strip():
+            raise ValueError("미리 볼 폴더를 선택해 주세요.")
+        show_folder_preview(root, Path(folder).expanduser().absolute())
+
+    def choose_folder(variable: tk.StringVar) -> None:
+        selected = filedialog.askdirectory(parent=root)
+        if selected:
+            variable.set(selected)
+            preview_folder(variable)
+
     for label, variable in (("원본 폴더", source), ("결과 폴더", output)):
         row = ttk.Frame(root)
         row.pack(fill="x", padx=10, pady=5)
@@ -482,8 +498,12 @@ def launch(
             row,
             text="선택",
             state="disabled" if demo else "normal",
-            command=lambda v=variable: v.set(filedialog.askdirectory(parent=root) or v.get()),
+            command=lambda v=variable: invoke(lambda: choose_folder(v)),
         ).pack(side="left")
+        if not demo:
+            ttk.Button(
+                row, text="폴더 미리보기", command=lambda v=variable: invoke(lambda: preview_folder(v))
+            ).pack(side="left")
 
     def invoke(callback: Callable[[], None]) -> None:
         """UI 경계에서만 미구현/기본 오류를 표시한다."""

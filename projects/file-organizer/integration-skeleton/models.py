@@ -3,7 +3,6 @@
 from typing import Literal, NotRequired, TypedDict
 
 Action = Literal["symlink", "move"]
-Method = Literal["rules", "llm", "hybrid"]
 
 
 class WindowsFilePermissions(TypedDict):

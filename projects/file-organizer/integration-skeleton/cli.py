@@ -445,12 +445,10 @@ def _handle_organize(
     endpoint = input("LLM 엔드포인트 (엔터=기본값): ").strip()
     model = input("LLM 모델 (엔터=기본값): ").strip()
 
-    # 기존 workflow 인터페이스와 호환하도록 빈 규칙 목록과 method="llm"을 전달한다.
-    # TODO: workflow의 LLM 전용 전환 시 rules/method 인자를 함께 제거한다.
     try:
         plan = workflow.create_plan(
-            source_root, output_root, selected_files, [],
-            action=action, method="llm", request=request, endpoint=endpoint, model=model,
+            source_root, output_root, selected_files,
+            action=action, request=request, endpoint=endpoint, model=model,
         )
     except (RuntimeError, ValueError) as error:
         print(f"LLM 분류 실패: {_sanitize_text(str(error))}")

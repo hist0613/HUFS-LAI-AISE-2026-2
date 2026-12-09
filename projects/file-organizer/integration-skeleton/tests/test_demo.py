@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import demo
+import classifier
 import executor
 import safety
 from models import JournalEntry
@@ -36,8 +37,18 @@ class DemoTests(unittest.TestCase):
 
     def test_empty_selection_and_mock_restoration(self):
         original = safety.validate_plan
+        original_classifier = classifier.classify_llm
         self.assertEqual(demo.create_plan(demo.sample_files())["items"], [])
         self.assertIs(safety.validate_plan, original)
+        self.assertIs(classifier.classify_llm, original_classifier)
+
+    def test_classifier_mock_restored_after_demo_error(self):
+        original = classifier.classify_llm
+        files = demo.sample_files()
+        files[0].update(file_id="unknown", selected=True)
+        with self.assertRaises(KeyError):
+            demo.create_plan(files)
+        self.assertIs(classifier.classify_llm, original)
 
     def test_cli_selection_approval_and_rollback(self):
         with patch("builtins.input", side_effect=["f_0001 f_0002", "f_0002", "y"]), patch(

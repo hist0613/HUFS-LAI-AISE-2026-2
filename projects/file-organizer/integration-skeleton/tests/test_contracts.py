@@ -85,8 +85,9 @@ class ContractTests(unittest.TestCase):
         import journal
 
         self.assertEqual(get_type_hints(scanner.scan_files)["return"], get_type_hints(cli.select_files)["files"])
-        self.assertEqual(get_type_hints(cli.select_files)["return"], get_type_hints(classifier.classify_rules)["files"])
-        self.assertEqual(get_type_hints(classifier.classify_rules)["return"], get_type_hints(models.Plan)["items"])
+        self.assertEqual(get_type_hints(cli.select_files)["return"], get_type_hints(workflow.create_plan)["files"])
+        self.assertEqual(get_type_hints(classifier.classify_llm)["request"], get_type_hints(workflow.create_plan)["request"])
+        self.assertEqual(get_type_hints(classifier.classify_llm)["return"], get_type_hints(models.Plan)["items"])
         self.assertEqual(
             get_type_hints(planner.resolve_conflicts)["return"], get_type_hints(executor.execute_plan)["plan"]
         )
@@ -94,17 +95,15 @@ class ContractTests(unittest.TestCase):
             get_type_hints(executor.execute_plan)["return"], get_type_hints(journal.read_entries)["return"]
         )
 
-    def test_rules_flow_filters_selection_and_resets_approval(self):
+    def test_llm_flow_filters_selection_and_resets_approval(self):
         files = [sample_file(), sample_file("f_0002", False)]
         original = copy.deepcopy(files)
+        request = {"files": [files[0]], "output_dirs": [], "excerpts": []}
         with patch("safety.validate_roots"), patch("safety.validate_plan"), patch(
-            "classifier.classify_rules", return_value=sample_plan()["items"]
-        ) as classify, patch("planner.resolve_conflicts", side_effect=lambda plan: plan), patch(
-            "classifier.classify_llm"
-        ) as llm:
-            result = workflow.create_plan("C:/Source", "C:/Output", files, [], action="move")
-        classify.assert_called_once_with([files[0]], [])
-        llm.assert_not_called()
+            "classifier.classify_llm", return_value=sample_plan()["items"]
+        ) as llm, patch("planner.resolve_conflicts", side_effect=lambda plan: plan):
+            result = workflow.create_plan("C:/Source", "C:/Output", files, request=request, action="move")
+        llm.assert_called_once_with(request, endpoint="", model="")
         self.assertEqual(result["files"], [files[0]])
         self.assertEqual(result["items"][0]["action"], "move")
         self.assertFalse(result["items"][0]["approved"])
@@ -135,7 +134,7 @@ class ContractTests(unittest.TestCase):
             "classifier.classify_llm", return_value=sample_plan()["items"]
         ) as llm, patch("planner.resolve_conflicts", side_effect=lambda plan: plan) as resolve:
             result = workflow.create_plan(
-                "C:/Source", "C:/Output", files, [], method="llm", request=request, endpoint="mock", model="mock"
+                "C:/Source", "C:/Output", files, request=request, endpoint="mock", model="mock"
             )
         llm.assert_called_once_with(request, endpoint="mock", model="mock")
         resolve.assert_called_once()
@@ -162,7 +161,7 @@ class ContractTests(unittest.TestCase):
         request = {"files": [sample_file()], "output_dirs": [], "excerpts": []}
         with patch("safety.validate_roots"), patch("classifier.classify_llm") as llm:
             with self.assertRaises(ValueError):
-                workflow.create_plan("C:/Source", "C:/Output", [], [], method="llm", request=request)
+                workflow.create_plan("C:/Source", "C:/Output", [], request=request)
         llm.assert_not_called()
 
     def test_llm_failure_is_not_silently_treated_as_success(self):
@@ -170,10 +169,48 @@ class ContractTests(unittest.TestCase):
         request = {"files": files, "output_dirs": [], "excerpts": []}
         with patch("safety.validate_roots"), patch(
             "classifier.classify_llm", side_effect=RuntimeError("API unavailable")
-        ), patch("classifier.classify_rules") as rules:
+        ), patch("workflow.prepare_review") as review:
             with self.assertRaises(RuntimeError):
-                workflow.create_plan("C:/Source", "C:/Output", files, [], method="llm", request=request)
-        rules.assert_not_called()
+                workflow.create_plan("C:/Source", "C:/Output", files, request=request)
+        review.assert_not_called()
+
+    def test_missing_request_or_invalid_action_blocks_classification(self):
+        files = [sample_file()]
+        request = {"files": files, "output_dirs": [], "excerpts": []}
+        with patch("safety.validate_roots"), patch("classifier.classify_llm") as llm:
+            with self.assertRaises(TypeError):
+                workflow.create_plan("C:/Source", "C:/Output", files)
+            with self.assertRaises(ValueError):
+                workflow.create_plan("C:/Source", "C:/Output", files, request=None)
+            with self.assertRaises(ValueError):
+                workflow.create_plan("C:/Source", "C:/Output", files, request=request, action="delete")
+        llm.assert_not_called()
+
+    def test_llm_response_reaches_real_conflict_planner_without_file_changes(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "source", root / "output"
+            source.mkdir()
+            output.mkdir()
+            (source / "보고서.pdf").write_bytes(b"source")
+            (output / "보고서.pdf").write_bytes(b"existing")
+            files = [sample_file()]
+            request = {"files": files, "output_dirs": [], "excerpts": []}
+            response = json.dumps([{"file_id": "f_0001", "target_rel_path": "보고서.pdf", "reason": "샘플"}])
+            with patch("safety.validate_roots"), patch("safety.validate_plan") as validate, patch(
+                "classifier._call_llm", return_value=response
+            ), patch("planner.resolve_conflicts", wraps=planner.resolve_conflicts) as resolve:
+                result = workflow.create_plan(str(source), str(output), files, request=request)
+            resolve.assert_called_once()
+            self.assertEqual(validate.call_count, 2)
+            self.assertEqual(validate.call_args_list[0].args[0]["items"][0]["target_rel_path"], "보고서.pdf")
+            self.assertEqual(validate.call_args_list[1].args[0], result)
+            self.assertEqual(result["items"][0]["target_rel_path"], "보고서 (1).pdf")
+            self.assertEqual(result["items"][0]["action"], "symlink")
+            self.assertFalse(result["items"][0]["approved"])
+            self.assertEqual((source / "보고서.pdf").read_bytes(), b"source")
+            self.assertEqual((output / "보고서.pdf").read_bytes(), b"existing")
+            self.assertEqual(list(output.iterdir()), [output / "보고서.pdf"])
 
     def test_stubs_never_claim_to_have_processed_files(self):
         plan = sample_plan()

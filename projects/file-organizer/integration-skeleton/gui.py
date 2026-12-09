@@ -23,6 +23,7 @@ from background_ui import BackgroundUI
 from folder_preview import show_folder_preview
 from folder_settings import FolderSettings
 from manual_preview import ManualPreviewWindow, ManualSelection
+from manual_batch import ManualBatchWindow
 from models import Action, ExecutionResult, JournalEntry, LLMRequest, Plan
 from replay import read_replay_entries, replay_steps, show_replay
 from ui_tooltip import Tooltip
@@ -893,6 +894,7 @@ def launch(
     root.geometry("1000x800")
     source = tk.StringVar(root, value=source_root)
     output = tk.StringVar(root, value=output_root)
+    batch_window: ManualBatchWindow | None = None
 
     def preview_folder(variable: tk.StringVar) -> None:
         folder = variable.get()
@@ -969,6 +971,8 @@ def launch(
             root.event_generate("<<ExecutionResults>>", when="tail")
 
         def sync_review_history(_event: tk.Event) -> None:
+            if batch_window is not None and batch_window.winfo_exists() and batch_window.review_open():
+                batch_window.review_window.sync_results(_STATE["jobs"])
             if watch_window is not None and watch_window.winfo_exists():
                 review_window = watch_window.review_window
                 if review_window is not None and review_window.winfo_exists():
@@ -1007,7 +1011,9 @@ def launch(
         ttk.Label(automatic, textvariable=summary).pack(anchor="w")
         ttk.Label(automatic, textvariable=watch_status, wraplength=950).pack(anchor="w", pady=3)
         background_ui = BackgroundUI(root, session, lambda: watch_window, controls_parent=automatic,
-                                     start_background=start_background_watch)
+                                     start_background=start_background_watch,
+                                     manual_busy=lambda: bool(batch_window is not None and batch_window.winfo_exists()
+                                         and batch_window.review_open() and batch_window.review_window.busy))
 
         def initialize() -> None:
             try:
@@ -1030,6 +1036,20 @@ def launch(
     manual_title.pack(anchor="w")
     if not demo:
         Tooltip(manual_title, "이번에 직접 분류할 폴더를 선택합니다. default 설정과 별개이며 자동 감시하지 않습니다.")
+        def open_manual_batch() -> None:
+            nonlocal batch_window
+            if batch_window is not None and batch_window.winfo_exists():
+                batch_window.lift()
+                return
+            options = {key: _STATE[key] for key in
+                       ("max_depth", "exclude_dirs", "modified_from", "modified_to", "extensions")}
+            batch_window = ManualBatchWindow(
+                root, [source.get()] if source.get().strip() else [],
+                [output.get()] if output.get().strip() else [], options=options,
+                on_results=receive_results, endpoint=_STATE["endpoint"], model=_STATE["model"],
+            )
+
+        ttk.Button(manual, text="여러 폴더 정리 (Source / Target)", command=open_manual_batch).pack(anchor="w")
     for label, variable in (("분류할 폴더 (Source)", source), ("정리할 위치 (Target)", output)):
         row = ttk.Frame(manual)
         row.pack(fill="x", pady=2)

@@ -343,7 +343,7 @@ class ReviewWindow(tk.Toplevel):
             self.after_cancel(self.poll_id)
 
     def close(self) -> None:
-        if self.busy and self.review.attempted:
+        if self.busy and (self.review.attempted or self.stage == "review"):
             self.status.set("실행 결과를 기다리고 있습니다. 이미 승인한 실행은 강제로 취소하지 않습니다.")
             return
         self.destroy()

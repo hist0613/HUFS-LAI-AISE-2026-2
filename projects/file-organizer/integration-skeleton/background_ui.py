@@ -50,9 +50,11 @@ def _add_startup_button(row: ttk.Frame, status: tk.StringVar) -> None:
 class BackgroundUI:
     def __init__(self, root: tk.Tk, session: AppSession | None,
                  get_watch: Callable[[], WatchWindow | None], *, controls_parent: tk.Misc | None = None,
-                 start_background: Callable[[], None] | None = None) -> None:
+                 start_background: Callable[[], None] | None = None,
+                 manual_busy: Callable[[], bool] | None = None) -> None:
         self.root, self.session, self.get_watch = root, session, get_watch
         self.start_background = start_background
+        self.manual_busy = manual_busy
         self.start_pending = False
         self.quitting = False
         self.status = tk.StringVar(root, value="")
@@ -135,6 +137,7 @@ class BackgroundUI:
             review = watch.review_window if watch is not None else None
             # 실행 직전 검증도 busy에 포함된다. 실행 스레드를 중간에 끊지 않는다.
             busy = review is not None and review.winfo_exists() and review.busy
+            busy = busy or bool(self.manual_busy and self.manual_busy())
             if not busy:
                 if watch is not None:
                     watch.stop()

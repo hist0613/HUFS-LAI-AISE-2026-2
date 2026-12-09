@@ -44,6 +44,7 @@ export function createHttpAdapter({ baseUrl = "/api/v1", request = xhrRequest } 
     cancelOrder: (orderId) => receive(call("DELETE", `/orders/${encodeURIComponent(orderId)}`)),
     nextTurn: () => receive(call("POST", "/turns")),
     applyEvent: (event) => receive(call("POST", "/events", event)),
+    generateNews: (stockId) => receive(call("POST", "/news/generate", { stockId })),
     resetGame: () => receive(call("POST", "/reset")),
   };
 }

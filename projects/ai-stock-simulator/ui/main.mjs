@@ -32,7 +32,7 @@ function getSelectedStock() {
 function renderAll() {
   const selected = getSelectedStock();
   controls.render();
-  byId("btn-sample-news").disabled = state.marketPhase === "CLOSED" || !adapter.applyEvent;
+  byId("btn-sample-news").disabled = state.marketPhase === "CLOSED" || !adapter.generateNews;
   renderQuote(selected, state);
   chart.update({ stock: selected, events: state.events });
   renderBook(selected, state);
@@ -98,11 +98,9 @@ byId("stock-sort").addEventListener("change", refreshWatchlist);
 const unsubscribe = adapter.subscribe(onStateChange);
 byId("btn-sample-news").addEventListener("click", () => {
   const stock = getSelectedStock();
-  if (!stock || !adapter.applyEvent) return;
-  const positive = state.events.filter(event => event.category === "company").length % 2 === 0;
-  const result = adapter.applyEvent({ stockId: stock.id, changePercent: positive ? 2 : -2,
-    headline: `[예제] ${stock.name} ${positive ? "신규 계약 체결 (+2%)" : "수요 둔화 (-2%)"}` });
-  showBanner(result.message || "예제 뉴스를 반영했습니다.", result.ok ? "info" : "error");
+  if (!stock || !adapter.generateNews) return;
+  const result = adapter.generateNews(stock.id);
+  showBanner(result.ok ? `${result.message} ${result.event?.headline ?? ""}` : result.message, result.ok ? "info" : "error");
 });
 renderAll();
 

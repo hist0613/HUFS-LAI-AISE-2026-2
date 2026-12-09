@@ -1,9 +1,31 @@
 """실행 진입점. GUI·백그라운드 감시와 파일 작업 없는 Mock 데모를 구분한다."""
 
 import argparse
+import ctypes
 import os
+import sys
 from datetime import date, datetime
 from pathlib import Path
+from subprocess import list2cmdline
+
+
+def _ask_admin_restart() -> bool:
+    if sys.platform != "win32" or ctypes.windll.shell32.IsUserAnAdmin():
+        return False
+    prompt = "심볼릭 링크를 만들려면 관리자 권한이 필요할 수 있습니다.\n관리자 권한으로 다시 실행할까요?"
+    # MB_YESNO | MB_ICONQUESTION, IDYES
+    return ctypes.windll.user32.MessageBoxW(None, prompt, "JAPA 파일 정리", 0x24) == 6
+
+
+def _restart_as_admin() -> bool:
+    runas = ctypes.windll.shell32.ShellExecuteW
+    runas.restype = ctypes.c_void_p
+    result = runas(None, "runas", sys.executable, list2cmdline(sys.orig_argv[1:]), os.getcwd(), 1)
+    if result and result > 32:
+        return True
+    message = "관리자 권한 재실행이 취소되었거나 실패했습니다. 현재 권한으로 계속합니다."
+    ctypes.windll.user32.MessageBoxW(None, message, "JAPA 파일 정리", 0x30)  # MB_ICONWARNING
+    return False
 
 
 def _scan_boundary(value: str) -> date | datetime:
@@ -62,9 +84,14 @@ def main() -> int:
     ):
         parser.error("스캔 필터는 --cli와 함께 지정해주세요.")
 
+    if args.demo and (args.plan or args.undo):
+        parser.error("--demo는 실제 실행이나 원복과 함께 쓸 수 없습니다.")
+    if args.cli or args.plan or args.undo:
+        interactive = sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty()
+        if interactive and _ask_admin_restart() and _restart_as_admin():
+            return 0
+
     if args.plan or args.undo:
-        if args.demo:
-            parser.error("--demo는 실제 실행이나 원복과 함께 쓸 수 없습니다.")
         try:
             if args.plan:
                 from cli import run_plan
@@ -86,7 +113,13 @@ def main() -> int:
 
         session = AppSession()
         try:
-            if not session.acquire():
+            acquired = session.acquire()
+            if acquired and not args.stop_background and _ask_admin_restart():
+                session.close()  # 새 프로세스가 시작 즉시 세션 잠금을 얻을 수 있게 한다.
+                if _restart_as_admin():
+                    return 0
+                acquired = session.acquire()
+            if not acquired:
                 if not args.background:
                     session.send("quit" if args.stop_background else "show")
                 print("기존 프로그램에 요청했습니다. 종료 중이면 정리가 끝날 때까지 기다리세요.")

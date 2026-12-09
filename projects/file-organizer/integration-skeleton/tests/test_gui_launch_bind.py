@@ -99,15 +99,37 @@ class GuiLaunchBindTests(unittest.TestCase):
 
     def test_main_gui_forwards_watchdog_source_output_and_auto_scan(self):
         argv = ["main.py", "--gui", "--source", "src", "--output", "out", "--auto-scan"]
-        with patch.object(os, "name", "nt"), patch("sys.argv", argv), patch("gui.launch") as mock_launch, patch(
-            "app_session.AppSession"
-        ) as session:
+        with (
+            patch.object(os, "name", "nt"), patch("sys.argv", argv),
+            patch("main._ask_admin_restart", return_value=False),
+            patch("gui.launch") as mock_launch, patch("app_session.AppSession") as session,
+        ):
             session.return_value.acquire.return_value = True
             code = main.main()
         self.assertEqual(code, 0)
         mock_launch.assert_called_once_with(
             background=False, session=session.return_value, source_root="src", output_root="out", auto_scan=True
         )
+
+    def test_admin_restart_releases_session_and_resumes_on_cancel(self):
+        for restarted in (True, False):
+            with (
+                self.subTest(restarted=restarted), patch.object(os, "name", "nt"),
+                patch("sys.argv", ["main.py", "--gui"]), patch("gui.launch") as launch,
+                patch("app_session.AppSession") as session,
+                patch("main._ask_admin_restart", return_value=True) as ask,
+                patch("main._restart_as_admin") as restart,
+            ):
+                def relaunch():
+                    session.return_value.close.assert_called_once()
+                    return restarted
+
+                restart.side_effect = relaunch
+                self.assertEqual(main.main(), 0)
+                ask.assert_called_once()
+                restart.assert_called_once()
+                self.assertEqual(session.return_value.acquire.call_count, 1 if restarted else 2)
+                self.assertEqual(launch.call_count, 0 if restarted else 1)
 
     def test_gui_launch_signature_remains_backward_compatible(self):
         params = inspect.signature(gui.launch).parameters

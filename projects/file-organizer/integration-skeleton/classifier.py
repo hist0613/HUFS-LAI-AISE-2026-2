@@ -1,6 +1,12 @@
 """Role B: 분류. 경로 충돌 해결, 승인, 파일 실행은 하지 않는다."""
 
 import json
+import math
+import os
+from http.client import HTTPException
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from models import LLMRequest, PlanItem, ScannedFile
 
@@ -84,9 +90,66 @@ _INSTRUCTIONS = (
 )
 
 
+_MAX_RESPONSE_BYTES = 1024 * 1024
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req: Request, fp: object, code: int, msg: str,
+                         headers: object, newurl: str) -> None:
+        """파일 정보와 인증 헤더를 다른 주소로 자동 재전송하지 않는다."""
+        return None
+
+
 def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -> str:
-    """TODO: 엔진 결정 후 응답 본문 문자열을 반환하고 통신/API 실패는 RuntimeError로 전달."""
-    raise NotImplementedError("TODO: 로컬 LLM 실행 엔진 연동")
+    """OpenAI 호환 chat/completions에 한 번 요청한다. 설정·통신 오류는 RuntimeError.
+
+    빈 인자는 JAPA_LLM_ENDPOINT/MODEL을 사용한다. TIMEOUT(초, 기본 30), API_KEY도
+    JAPA_LLM_ 접두사의 환경 변수로 받으며, 개인 접속 정보는 코드에 저장하지 않는다.
+    """
+    endpoint = endpoint.strip() or os.environ.get("JAPA_LLM_ENDPOINT", "").strip()
+    model = model.strip() or os.environ.get("JAPA_LLM_MODEL", "").strip()
+    try:
+        address = urlsplit(endpoint)
+        timeout = float(os.environ.get("JAPA_LLM_TIMEOUT", "30"))
+        if (address.scheme not in ("http", "https") or not address.hostname
+                or address.username is not None or address.password is not None or address.fragment
+                or address.port == 0 or not model or not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError
+    except ValueError:
+        raise RuntimeError("LLM endpoint, model, timeout 설정을 확인하세요") from None
+
+    payload = {"model": model, "stream": False, "messages": [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": data_json},
+    ]}
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    api_key = os.environ.get("JAPA_LLM_API_KEY", "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        request = Request(endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                          headers=headers, method="POST")
+        with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
+            raw = response.read(_MAX_RESPONSE_BYTES + 1)
+    except HTTPError as error:
+        error.close()
+        raise RuntimeError(f"LLM HTTP 오류 ({error.code})") from None
+    except (URLError, OSError, HTTPException, ValueError):
+        # 서버 응답 본문·URL·인증 정보를 예외 메시지나 traceback에 노출하지 않는다.
+        raise RuntimeError("LLM 서버 연결 실패 또는 응답 시간 초과") from None
+    if len(raw) > _MAX_RESPONSE_BYTES:
+        raise RuntimeError("LLM 응답이 허용 크기를 초과했습니다")
+    try:
+        body = json.loads(raw.decode("utf-8"))
+        choice = body["choices"][0]
+        message = choice["message"]
+        content = message["content"]
+        if (choice.get("finish_reason") != "stop" or message.get("tool_calls")
+                or not isinstance(content, str) or not content.strip()):
+            raise ValueError
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+        raise RuntimeError("LLM 응답이 비어 있거나 형식이 잘못되었거나 완료되지 않았습니다") from None
+    return content
 
 
 def classify_llm(request: LLMRequest, *, endpoint: str, model: str) -> list[PlanItem]:

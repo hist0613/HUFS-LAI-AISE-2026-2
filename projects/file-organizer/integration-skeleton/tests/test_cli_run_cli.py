@@ -34,7 +34,7 @@ def make_plan(*, action: str = "symlink", approved: bool = True) -> Plan:
                 "file_id": "f_0001",
                 "action": action,  # type: ignore[typeddict-item]
                 "target_rel_path": "문서/보고서.pdf",
-                "reason": "규칙 일치",
+                "reason": "LLM 분류 예시",
                 "approved": approved,
             }
         ],
@@ -58,14 +58,17 @@ def make_entry(status: str = "COMMITTED") -> JournalEntry:
 
 
 class RunCliTests(unittest.TestCase):
-    def test_rules_symlink_happy_path_call_order(self):
+    def test_llm_symlink_happy_path_call_order(self):
         call_order: list[str] = []
         plan = make_plan(approved=False)
         reviewed = make_plan(approved=True)
+        request = {"files": make_files(), "output_dirs": ["문서"], "excerpts": []}
         with patch("safety.validate_roots", side_effect=lambda *a: call_order.append("validate_roots")), patch(
             "scanner.scan_files", side_effect=lambda *a, **kw: call_order.append("scan_files") or make_files(selected=False)
         ), patch("cli.select_files", side_effect=lambda f: call_order.append("select_files") or make_files(selected=True)), patch(
             "workflow.create_plan", side_effect=lambda *a, **kw: call_order.append("create_plan") or plan
+        ) as mock_create, patch("content.build_llm_request", return_value=request), patch(
+            "cli.confirm_llm_request", return_value=True
         ), patch("cli.review_plan", side_effect=lambda p: call_order.append("review_plan") or reviewed), patch(
             "safety.check_symlink_permission", side_effect=lambda *a: call_order.append("check_symlink_permission")
         ), patch(
@@ -73,8 +76,8 @@ class RunCliTests(unittest.TestCase):
             side_effect=lambda *a, **kw: call_order.append("execute_plan") or [make_entry("COMMITTED")],
         ) as mock_exec, patch(
             "builtins.input",
-            side_effect=["1", "", "", "symlink", "rules", "ext .pdf 문서", "", "", "/tmp/job.jsonl"],
-        ), patch("sys.stdout", new_callable=io.StringIO):
+            side_effect=["1", "", "", "", "n", "https://example.invalid", "mock-model", "", "/tmp/job.jsonl"],
+        ) as mock_input, patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
 
         self.assertEqual(
@@ -90,6 +93,14 @@ class RunCliTests(unittest.TestCase):
             ],
         )
         self.assertFalse(mock_exec.call_args.kwargs["move_confirmed"])
+        mock_create.assert_called_once_with(
+            str(Path("src").resolve()), str(Path("out").resolve()), make_files(), [],
+            action="symlink", method="llm", request=request,
+            endpoint="https://example.invalid", model="mock-model",
+        )
+        prompts = " ".join(call.args[0] for call in mock_input.call_args_list)
+        self.assertNotIn("분류 방식 선택", prompts)
+        self.assertNotIn("규칙", prompts)
 
     def test_empty_selection_skips_classification_and_execution(self):
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
@@ -111,34 +122,59 @@ class RunCliTests(unittest.TestCase):
         ) as mock_build, patch("cli.confirm_llm_request", return_value=False), patch(
             "workflow.create_plan"
         ) as mock_create, patch(
-            "builtins.input", side_effect=["1", "", "", "symlink", "llm", "n"]
+            "builtins.input", side_effect=["1", "", "", "symlink", "n"]
         ), patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
         mock_extract.assert_not_called()
         self.assertEqual(mock_build.call_args.args[2], [])
         mock_create.assert_not_called()
 
-    def test_llm_with_excerpts_and_runtime_error_fallback_to_rules(self):
+    def test_llm_with_excerpts_and_runtime_error_stops_without_execution(self):
         excerpts = [{"file_id": "f_0001", "text": "", "error": "암호 보호됨"}]
         req = {"files": make_files(), "output_dirs": [], "excerpts": []}
-        reviewed = make_plan(approved=False)
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
             "cli.select_files", return_value=make_files(selected=True)
         ), patch("content.extract_excerpts", return_value=excerpts) as mock_extract, patch(
             "content.build_llm_request", return_value=req
         ), patch("cli.confirm_llm_request", return_value=True), patch(
-            "workflow.create_plan", side_effect=[RuntimeError("API 오류"), reviewed]
-        ) as mock_create, patch("cli.review_plan", return_value=reviewed), patch(
+            "workflow.create_plan", side_effect=RuntimeError("API 오류")
+        ) as mock_create, patch("cli.review_plan") as mock_review, patch(
+            "executor.execute_plan"
+        ) as mock_exec, patch(
             "builtins.input",
-            side_effect=["1", "", "", "symlink", "llm", "y", "f_0001", "300", "", "", "y", "ext .pdf 문서", "", ""],
+            side_effect=["1", "", "", "symlink", "y", "f_0001", "300", "", ""],
         ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         mock_extract.assert_called_once()
         self.assertIn("암호 보호됨", stdout.getvalue())
-        self.assertEqual(mock_create.call_args_list[1].kwargs["method"], "rules")
+        mock_create.assert_called_once()
+        self.assertEqual(mock_create.call_args.kwargs["method"], "llm")
+        mock_review.assert_not_called()
+        mock_exec.assert_not_called()
+        self.assertIn("LLM 분류 실패: API 오류", stdout.getvalue())
+
+    def test_invalid_response_stops_before_review_save_or_execute(self):
+        request = {"files": make_files(), "output_dirs": [], "excerpts": []}
+        with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files()), patch(
+            "cli.select_files", return_value=make_files()
+        ), patch("cli._prepare_llm_request", return_value=request), patch(
+            "workflow.create_plan", side_effect=ValueError("잘못된 JSON\x1b[2J")
+        ) as mock_create, patch("cli.review_plan") as mock_review, patch(
+            "planner.save_plan"
+        ) as mock_save, patch("executor.execute_plan") as mock_exec, patch(
+            "builtins.input", side_effect=["1", "", "", "symlink", "", ""]
+        ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.run_cli("src", "out")
+        mock_create.assert_called_once()
+        mock_review.assert_not_called()
+        mock_save.assert_not_called()
+        mock_exec.assert_not_called()
+        self.assertIn("LLM 분류 실패", stdout.getvalue())
+        self.assertNotIn("\x1b", stdout.getvalue())
 
     def test_move_mode_requires_two_warnings_and_passes_move_confirmed(self):
         reviewed = make_plan(action="move", approved=True)
+        request = {"files": make_files(), "output_dirs": [], "excerpts": []}
         # 1차 경고 거절
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
             "cli.select_files", return_value=make_files(selected=True)
@@ -152,10 +188,12 @@ class RunCliTests(unittest.TestCase):
         # 1차 동의 후 2차 최종 경고 거절
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
             "cli.select_files", return_value=make_files(selected=True)
-        ), patch("workflow.create_plan", return_value=reviewed), patch("cli.review_plan", return_value=reviewed), patch(
+        ), patch("cli._prepare_llm_request", return_value=request), patch(
+            "workflow.create_plan", return_value=reviewed
+        ), patch("cli.review_plan", return_value=reviewed), patch(
             "executor.execute_plan"
         ) as mock_exec, patch(
-            "builtins.input", side_effect=["1", "", "", "move", "y", "rules", "ext .pdf 문서", "", "", "n"]
+            "builtins.input", side_effect=["1", "", "", "move", "y", "", "", "", "n"]
         ), patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
         mock_exec.assert_not_called()
@@ -163,23 +201,28 @@ class RunCliTests(unittest.TestCase):
         # 1차·2차 모두 동의 시 move_confirmed=True
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
             "cli.select_files", return_value=make_files(selected=True)
-        ), patch("workflow.create_plan", return_value=reviewed), patch("cli.review_plan", return_value=reviewed), patch(
+        ), patch("cli._prepare_llm_request", return_value=request), patch(
+            "workflow.create_plan", return_value=reviewed
+        ), patch("cli.review_plan", return_value=reviewed), patch(
             "executor.execute_plan", return_value=[make_entry()]
         ) as mock_exec, patch(
             "builtins.input",
-            side_effect=["1", "", "", "move", "y", "rules", "ext .pdf 문서", "", "", "y", "/tmp/job.jsonl"],
+            side_effect=["1", "", "", "move", "y", "", "", "", "y", "/tmp/job.jsonl"],
         ), patch("sys.stdout", new_callable=io.StringIO):
             cli.run_cli("src", "out")
         self.assertTrue(mock_exec.call_args.kwargs["move_confirmed"])
 
     def test_no_approved_items_skips_execute_plan(self):
         reviewed = make_plan(approved=False)
+        request = {"files": make_files(), "output_dirs": [], "excerpts": []}
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files(selected=False)), patch(
             "cli.select_files", return_value=make_files(selected=True)
-        ), patch("workflow.create_plan", return_value=reviewed), patch("cli.review_plan", return_value=reviewed), patch(
+        ), patch("cli._prepare_llm_request", return_value=request), patch(
+            "workflow.create_plan", return_value=reviewed
+        ), patch("cli.review_plan", return_value=reviewed), patch(
             "executor.execute_plan"
         ) as mock_exec, patch(
-            "builtins.input", side_effect=["1", "", "", "symlink", "rules", "ext .pdf 문서", "", ""]
+            "builtins.input", side_effect=["1", "", "", "symlink", "", "", ""]
         ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
             cli.run_cli("src", "out")
         mock_exec.assert_not_called()

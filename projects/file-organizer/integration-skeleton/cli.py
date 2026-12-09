@@ -11,7 +11,7 @@ import planner
 import safety
 import scanner
 import workflow
-from models import Action, Excerpt, JournalEntry, LLMRequest, Method, Plan, Rule, ScannedFile
+from models import Action, Excerpt, JournalEntry, LLMRequest, Plan, ScannedFile
 
 _MAX_CONFIRM_RETRIES = 3
 
@@ -281,9 +281,6 @@ def review_plan(plan: Plan) -> Plan:
             _print_review_usage()
 
 
-_RULE_FIELDS = ("ext", "name_contains", "modified_year", "modified_month")
-
-
 def _prompt_yes_no(prompt: str, *, default: bool = False) -> bool:
     """간단한 y/n 확인 입력을 받는다."""
     answer = input(prompt).strip().lower()
@@ -316,21 +313,6 @@ def _prompt_scan_options() -> tuple[int | None, tuple[str, ...]]:
     raw_excludes = input("제외할 상대 폴더 (쉼표 구분, 엔터=없음): ").strip()
     excludes = tuple(item.strip() for item in raw_excludes.split(",") if item.strip())
     return max_depth, excludes
-
-
-def _prompt_rules() -> list[Rule]:
-    """한 줄씩 'field value target_dir' 형식의 Rule 목록을 입력받는다."""
-    rules: list[Rule] = []
-    print(f"규칙 입력 (형식: field value target_dir, field={', '.join(_RULE_FIELDS)}, 빈 줄=완료):")
-    while True:
-        raw = input("규칙> ").strip()
-        if not raw:
-            return rules
-        parts = raw.split(maxsplit=2)
-        if len(parts) != 3 or parts[0] not in _RULE_FIELDS:
-            print(f"규칙 형식이 올바르지 않습니다. (예: ext .pdf 문서/PDF)")
-            continue
-        rules.append({"field": parts[0], "value": parts[1], "target_dir": parts[2]})  # type: ignore[typeddict-item]
 
 
 def _confirm_move_warning(stage_prompt: str) -> bool:
@@ -419,29 +401,22 @@ def _handle_organize(source_root: str, output_root: str) -> None:
         print("실행이 취소되었습니다.")
         return
 
-    method: Method = _prompt_choice("분류 방식 선택 (rules/llm/hybrid, 기본 rules): ", ("rules", "llm", "hybrid"), "rules")  # type: ignore[assignment]
-    rules: list[Rule] = _prompt_rules() if method in ("rules", "hybrid") else []
-    request: LLMRequest | None = None
-    endpoint, model = "", ""
-    if method in ("llm", "hybrid"):
-        request = _prepare_llm_request(source_root, output_root, selected_files)
-        if request is None:
-            return
-        endpoint = input("LLM 엔드포인트 (엔터=기본값): ").strip()
-        model = input("LLM 모델 (엔터=기본값): ").strip()
+    request = _prepare_llm_request(source_root, output_root, selected_files)
+    if request is None:
+        return
+    endpoint = input("LLM 엔드포인트 (엔터=기본값): ").strip()
+    model = input("LLM 모델 (엔터=기본값): ").strip()
 
+    # 기존 workflow 인터페이스와 호환하도록 빈 규칙 목록과 method="llm"을 전달한다.
+    # TODO: workflow의 LLM 전용 전환 시 rules/method 인자를 함께 제거한다.
     try:
         plan = workflow.create_plan(
-            source_root, output_root, selected_files, rules,
-            action=action, method=method, request=request, endpoint=endpoint, model=model,
+            source_root, output_root, selected_files, [],
+            action=action, method="llm", request=request, endpoint=endpoint, model=model,
         )
-    except RuntimeError as error:
-        print(f"LLM 분류 실패: {error}")
-        if not _prompt_yes_no("규칙 모드로 다시 시도할까요? (y/N): "):
-            return
-        if not rules:
-            rules = _prompt_rules()
-        plan = workflow.create_plan(source_root, output_root, selected_files, rules, action=action, method="rules")
+    except (RuntimeError, ValueError) as error:
+        print(f"LLM 분류 실패: {_sanitize_text(str(error))}")
+        return
 
     reviewed = review_plan(plan)
     save_path = input("계획을 JSON 파일로 저장할 경로 (엔터=건너뛰기): ").strip()

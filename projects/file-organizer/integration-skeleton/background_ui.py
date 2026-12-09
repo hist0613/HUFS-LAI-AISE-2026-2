@@ -6,18 +6,23 @@ from tkinter import ttk
 
 from app_session import AppSession
 from watch_panel import WatchWindow
+from ui_tooltip import Tooltip
 
 
 class BackgroundUI:
     def __init__(self, root: tk.Tk, session: AppSession | None,
-                 get_watch: Callable[[], WatchWindow | None]) -> None:
+                 get_watch: Callable[[], WatchWindow | None], *, controls_parent: tk.Misc | None = None) -> None:
         self.root, self.session, self.get_watch = root, session, get_watch
         self.quitting = False
-        self.status = tk.StringVar(root, value="감시 중 X는 창만 숨깁니다. 완전 종료하면 감시도 끝납니다.")
-        row = ttk.Frame(root)
+        self.status = tk.StringVar(root, value="")
+        row = ttk.Frame(controls_parent if controls_parent is not None else root)
         row.pack(fill="x", padx=10, pady=5)
-        ttk.Button(row, text="창 숨기기 · 감시 유지", command=self.hide).pack(side="left")
-        ttk.Button(row, text="완전 종료", command=self.quit).pack(side="left", padx=5)
+        hide_button = ttk.Button(row, text="창 숨기기 · 감시 유지", command=self.hide)
+        hide_button.pack(side="left")
+        Tooltip(hide_button, "프로그램 완전 종료를 클릭하면 감시도 종료됩니다. 감시를 원한다면 ‘창 숨기기 · 감시 유지’를 클릭하세요.")
+        quit_button = ttk.Button(row, text="완전 종료", command=self.quit)
+        quit_button.pack(side="left", padx=5)
+        Tooltip(quit_button, "프로그램 완전 종료를 클릭하면 감시도 종료됩니다. 감시를 원한다면 ‘창 숨기기 · 감시 유지’를 클릭하세요.")
         ttk.Label(row, textvariable=self.status).pack(side="left")
         root.protocol("WM_DELETE_WINDOW", self.close_window)
         self.poll_id = root.after(200, self.poll)

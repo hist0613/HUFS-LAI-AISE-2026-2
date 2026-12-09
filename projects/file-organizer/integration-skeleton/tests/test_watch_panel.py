@@ -41,23 +41,27 @@ class WatchWindowTests(unittest.TestCase):
         self.assertEqual(self.window.tree.item(row, "values")[-1], "변경됨")
 
     def test_start_once_and_stop_ignores_late_result(self):
+        self.window.on_state = Mock()
         with patch("watch_panel.threading.Thread") as thread:
             self.window.start()
             self.window.start()
             thread.return_value.start.assert_called_once()
             arguments = thread.call_args.kwargs["args"]
-            self.assertEqual(arguments[:3], (["source"], ["target"], False))
+            self.assertEqual(arguments[:3], (["source"], ["target"], True))
         self.window.notices.put(WatchNotice("started"))
         self.poll()
         self.assertEqual(self.window.phase, "running")
         self.window.stop()
+        self.assertEqual(self.window.status.get(), "감시 종료 중…")
         self.assertTrue(self.window.stop_requested.is_set())
         self.window.notices.put(WatchNotice("ready", "source", "report.pdf", sample_file()))
         self.window.notices.put(WatchNotice("stopped"))
         self.poll()
         self.assertEqual(self.window.phase, "stopped")
+        self.assertEqual(self.window.status.get(), "감시 종료")
+        self.window.on_state.assert_called_with("stopped", "감시 종료")
         self.assertFalse(self.window.ready)
-        self.assertEqual(str(self.window.start_button.cget("state")), "normal")
+        self.assertEqual(str(self.window.review_button.cget("state")), "disabled")
 
     def test_configuration_change_clears_previous_files_and_stops(self):
         self.window.phase = "running"

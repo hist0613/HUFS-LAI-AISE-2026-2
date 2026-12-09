@@ -57,6 +57,7 @@ def test_hidden_native_monitor_shows_consent_and_shuts_down(tk_root, tmp_path):
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
     target.mkdir()
+    (source / "nested").mkdir()
     root = tk.Toplevel(tk_root)
     watch = WatchWindow(root, lambda: ([str(source)], [str(target)]))
     ui = BackgroundUI(root, None, lambda: watch)
@@ -67,10 +68,11 @@ def test_hidden_native_monitor_shows_consent_and_shuts_down(tk_root, tmp_path):
         ui.close_window()
         assert root.state() == "withdrawn"
         assert not watch.stop_requested.is_set()
-        path = source / "report.txt"
+        path = source / "nested" / "report.txt"
         path.write_text("temporary test", encoding="utf-8")
         pump(tk_root, lambda: watch.review_window is not None and watch.review_window.stage == "consent")
         assert watch.review_window.state() == "normal"
+        assert "nested/report.txt" in watch.review_window.payload.get("1.0", "end")
         assert root.state() == "withdrawn"
         assert path.read_text(encoding="utf-8") == "temporary test"
         assert not list(target.iterdir())

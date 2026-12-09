@@ -9,6 +9,7 @@ from folder_settings import FolderSettings
 from watch_panel import WatchWindow
 from app_session import AppSession
 from background_ui import BackgroundUI
+from ui_tooltip import Tooltip
 
 
 def on_scan(source_root: str) -> None:
@@ -56,22 +57,9 @@ def launch(*, demo: bool = False, background: bool = False, session: AppSession 
     root = tk.Tk()
     if background:
         root.withdraw()
-    root.title("자동 파일 정리 — " + ("MOCK 데모 (실제 작업 없음)" if demo else "통합 스켈레톤"))
-    root.geometry("900x600")
-    source, output = tk.StringVar(), tk.StringVar()
-    for label, variable in (("Source 폴더", source), ("Target 폴더", output)):
-        row = ttk.Frame(root)
-        row.pack(fill="x", padx=10, pady=5)
-        ttk.Label(row, text=label, width=12).pack(side="left")
-        ttk.Entry(row, textvariable=variable, state="readonly" if demo else "normal").pack(
-            side="left", fill="x", expand=True
-        )
-        ttk.Button(
-            row,
-            text="선택",
-            state="disabled" if demo else "normal",
-            command=lambda v=variable: v.set(filedialog.askdirectory(parent=root) or v.get()),
-        ).pack(side="left")
+    root.title("JAPA · " + ("MOCK 데모 (실제 작업 없음)" if demo else "파일 정리"))
+    root.geometry("1000x800")
+    source, output = tk.StringVar(root), tk.StringVar(root)
 
     def invoke(callback: Callable[[], None]) -> None:
         """UI 경계에서만 미구현/기본 오류를 표시한다."""
@@ -81,9 +69,14 @@ def launch(*, demo: bool = False, background: bool = False, session: AppSession 
             messagebox.showinfo("처리 안내", str(error), parent=root)
 
     if not demo:
+        automatic = ttk.Frame(root, name="automatic")
+        automatic.pack(fill="x", padx=10, pady=10)
+        automatic_title = ttk.Label(automatic, text="default 폴더 · 자동 분류할 폴더", font=("", 11, "bold"))
+        automatic_title.pack(anchor="w")
+        Tooltip(automatic_title, "자동 분류할 Source와 정리할 Target을 저장합니다. 폴더 감시하기를 체크한 상태에서 새 파일이 들어오면 전송 동의 창이 표시됩니다.")
         configured_sources: list[str] = []
         configured_targets: list[str] = []
-        summary = tk.StringVar(root, value="기본 Source 0개 / Target 0개")
+        summary = tk.StringVar(root, value="감시할 Source 0개 / 정리할 Target 0개")
 
         def apply_folders(source_roots: list[str], output_roots: list[str]) -> None:
             if ((source_roots != configured_sources or output_roots != configured_targets)
@@ -91,10 +84,7 @@ def launch(*, demo: bool = False, background: bool = False, session: AppSession 
                 watch_window.configuration_changed()
             configured_sources[:] = source_roots
             configured_targets[:] = output_roots
-            summary.set(f"기본 Source {len(source_roots)}개 / Target {len(output_roots)}개")
-            # 기존 단일 폴더 수동 작업 화면에는 한 쌍일 때만 기본값을 채운다.
-            source.set(source_roots[0] if len(source_roots) == 1 else "")
-            output.set(output_roots[0] if len(output_roots) == 1 else "")
+            summary.set(f"감시할 Source {len(source_roots)}개 / 정리할 Target {len(output_roots)}개")
 
         def restore_folders() -> None:
             config = folder_config.load_folder_lists()
@@ -111,19 +101,50 @@ def launch(*, demo: bool = False, background: bool = False, session: AppSession 
                 return
             settings_window = FolderSettings(root, configured_sources, configured_targets, apply_folders)
 
-        def open_watch() -> None:
-            nonlocal watch_window
-            if watch_window is not None and watch_window.winfo_exists():
-                watch_window.deiconify()
-                watch_window.lift()
-                return
-            watch_window = WatchWindow(root, lambda: (configured_sources[:], configured_targets[:]))
-            watch_window.protocol("WM_DELETE_WINDOW", watch_window.withdraw)
+        watching = tk.BooleanVar(root, value=False)
+        watch_status = tk.StringVar(root, value="감시 꺼짐")
 
-        ttk.Button(root, text="신규 파일 감시", command=open_watch).pack(anchor="w", padx=10, pady=5)
-        ttk.Button(root, text="기본 폴더 설정 · 트리에서 선택", command=open_settings).pack(anchor="w", padx=10, pady=5)
-        ttk.Label(root, textvariable=summary).pack(anchor="w", padx=10)
-        background_ui = BackgroundUI(root, session, lambda: watch_window)
+        def sync_watch(phase: str, message: str) -> None:
+            watching.set(phase in ("starting", "running"))
+            watch_toggle.configure(state="disabled" if phase == "stopping" else "normal")
+            watch_status.set(message)
+
+        def ensure_watch() -> WatchWindow:
+            nonlocal watch_window
+            if watch_window is None or not watch_window.winfo_exists():
+                watch_window = WatchWindow(root, lambda: (configured_sources[:], configured_targets[:]),
+                                           on_state=sync_watch)
+                watch_window.auto_review.set(True)
+                watch_window.protocol("WM_DELETE_WINDOW", watch_window.withdraw)
+                watch_window.withdraw()
+            return watch_window
+
+        def toggle_watch() -> None:
+            watch = ensure_watch()
+            if watching.get():
+                watch.start()
+            else:
+                watch.stop()
+
+        def open_watch() -> None:
+            watch = ensure_watch()
+            watch.deiconify()
+            watch.lift()
+
+        controls = ttk.Frame(automatic)
+        controls.pack(fill="x", pady=5)
+        settings_button = ttk.Button(controls, text="default 폴더 설정", command=open_settings)
+        settings_button.pack(side="left")
+        Tooltip(settings_button, "자동 감시할 Source와 정리할 Target을 선택하고 저장합니다. 수동 선택과 별개입니다.")
+        watch_toggle = ttk.Checkbutton(controls, text="폴더 감시하기", variable=watching, command=toggle_watch)
+        watch_toggle.pack(side="left", padx=12)
+        Tooltip(watch_toggle, "체크하면 저장된 Source와 그 하위 폴더의 새 파일을 감시하고, 해제하면 중지합니다. 서버 전송과 파일 실행에는 별도 동의가 필요합니다.")
+        detected_button = ttk.Button(controls, text="감지 파일 보기", command=open_watch)
+        detected_button.pack(side="left")
+        Tooltip(detected_button, "새 파일이 들어왔을 때 뜬 검토 창을 닫았다면, 여기에서 다시 열 수 있습니다. 목록에서 파일을 선택하고 ‘선택 파일 다시 검토’를 누르세요. 다시 검토하기는 감시 중에만 가능하며, 감시를 재시작하면 목록이 초기화됩니다.")
+        ttk.Label(automatic, textvariable=summary).pack(anchor="w")
+        ttk.Label(automatic, textvariable=watch_status, wraplength=950).pack(anchor="w", pady=3)
+        background_ui = BackgroundUI(root, session, lambda: watch_window, controls_parent=automatic)
 
         def initialize() -> None:
             try:
@@ -131,10 +152,7 @@ def launch(*, demo: bool = False, background: bool = False, session: AppSession 
                 if background:
                     if not configured_sources or not configured_targets:
                         raise ValueError("기본 Source와 Target을 먼저 저장하세요.")
-                    open_watch()
-                    watch_window.auto_review.set(True)
-                    watch_window.start()
-                    watch_window.withdraw()
+                    ensure_watch().start()
             except (ValueError, OSError, RuntimeError) as error:
                 background_ui.show()
                 if background:
@@ -144,7 +162,24 @@ def launch(*, demo: bool = False, background: bool = False, session: AppSession 
 
         root.after_idle(initialize)
 
-    toolbar = ttk.Frame(root)
+    ttk.Separator(root, orient="horizontal").pack(fill="x", padx=10, pady=8)
+    manual = ttk.Frame(root, name="manual")
+    manual.pack(fill="both", expand=True, padx=10)
+    manual_title = ttk.Label(manual, text="manual · 분류할 폴더 수동 선택", font=("", 11, "bold"))
+    manual_title.pack(anchor="w")
+    if not demo:
+        Tooltip(manual_title, "이번에 직접 분류할 폴더를 선택합니다. default 설정과 별개이며 자동 감시하지 않습니다.")
+    for label, variable in (("분류할 폴더 (Source)", source), ("정리할 위치 (Target)", output)):
+        row = ttk.Frame(manual)
+        row.pack(fill="x", pady=4)
+        ttk.Label(row, text=label, width=24).pack(side="left")
+        ttk.Entry(row, textvariable=variable, state="readonly" if demo else "normal").pack(
+            side="left", fill="x", expand=True
+        )
+        ttk.Button(row, text="폴더 선택", state="disabled" if demo else "normal",
+                   command=lambda v=variable: v.set(filedialog.askdirectory(parent=root) or v.get())).pack(side="left")
+
+    toolbar = ttk.Frame(manual)
     toolbar.pack(fill="x", padx=10)
     buttons = {}
     for text, callback in (
@@ -154,30 +189,27 @@ def launch(*, demo: bool = False, background: bool = False, session: AppSession 
         ("실행 이력", on_history),
         ("선택 이력 되돌리기", on_rollback),
     ):
-        buttons[text] = ttk.Button(toolbar, text=text, command=lambda fn=callback: invoke(fn))
+        buttons[text] = ttk.Button(toolbar, text=text, command=lambda fn=callback: invoke(fn),
+                                   state="normal" if demo else "disabled")
         buttons[text].pack(side="left")
-    ttk.Label(
-        root,
-        text=(
-            "MOCK: 파일 행 더블클릭 → 미리보기 → 오른쪽 행 더블클릭 승인 → 실행 (파일 변경 없음)"
-            if demo
-            else "미구현 스켈레톤: 실제 파일 작업은 수행하지 않습니다."
-        ),
-    ).pack(pady=8)
-    files = ttk.Treeview(root, columns=("selected", "file"), show="headings", height=5)
-    files.heading("selected", text="선택 (체크박스 연결 TODO)")
+        Tooltip(buttons[text], "MOCK 데모: 실제 파일을 변경하지 않습니다." if demo
+                else "이 수동 기능은 아직 연결 준비 중입니다.")
+    if demo:
+        Tooltip(manual_title, "MOCK: 파일 행 더블클릭 → 미리보기 → 오른쪽 행 더블클릭 승인 → 실행 (파일 변경 없음)")
+    files = ttk.Treeview(manual, columns=("selected", "file"), show="headings", height=5)
+    files.heading("selected", text="선택")
     files.heading("file", text="탐색된 파일")
     files.pack(fill="x", padx=10)
-    comparison = ttk.Frame(root)
+    comparison = ttk.Frame(manual)
     comparison.pack(fill="both", expand=True, padx=10, pady=8)
     comparison_trees = []
-    for title in ("정리 전", "정리 후 · 이름 충돌/경로 수정/승인 TODO"):
+    for title in ("정리 전", "정리 후"):
         panel = ttk.LabelFrame(comparison, text=title)
         panel.pack(side="left", fill="both", expand=True)
         tree = ttk.Treeview(panel)
         tree.pack(fill="both", expand=True)
         comparison_trees.append(tree)
-    history = ttk.Treeview(root, columns=("status", "message"), show="headings", height=4)
+    history = ttk.Treeview(manual, columns=("status", "message"), show="headings", height=4)
     history.heading("status", text="실행 상태")
     history.heading("message", text="기록 / 충돌 안내")
     history.pack(fill="x", padx=10, pady=8)

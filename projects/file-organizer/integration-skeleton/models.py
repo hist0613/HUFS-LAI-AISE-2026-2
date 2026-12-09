@@ -15,12 +15,6 @@ class ScannedFile(TypedDict):
     selected: bool
 
 
-class Rule(TypedDict):
-    field: Literal["ext", "name_contains", "modified_year", "modified_month"]
-    value: str
-    target_dir: str
-
-
 class Excerpt(TypedDict):
     file_id: str
     text: str

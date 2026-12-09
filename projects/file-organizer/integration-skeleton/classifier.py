@@ -1,15 +1,12 @@
 """Role B: 분류. 경로 충돌 해결, 승인, 파일 실행은 하지 않는다."""
 
 import json
-import re
 
-from models import LLMRequest, PlanItem, Rule, ScannedFile
+from models import LLMRequest, PlanItem, ScannedFile
 
 
-def _validate_path(path: str, *, allow_root: bool = False) -> None:
+def _validate_path(path: str) -> None:
     """공통 상대 경로 문법만 검사한다. 실제 디스크 경계는 safety가 검사한다."""
-    if allow_root and path == ".":
-        return
     if (not isinstance(path, str) or "\\" in path or ":" in path or "\x00" in path
             or any(part.strip() in ("", ".", "..") for part in path.split("/"))):
         raise ValueError("경로는 드라이브 없이 /로 구분한 상대 경로여야 합니다")
@@ -38,57 +35,6 @@ def _selected_files(files: list[ScannedFile]) -> dict[str, ScannedFile]:
 def _plan_item(number: int, file_id: str, target: str, reason: str) -> PlanItem:
     return {"plan_id": f"p_{number:04d}", "file_id": file_id, "action": "symlink",
             "target_rel_path": target, "reason": reason, "approved": False}
-
-
-def _validate_rule(rule: Rule) -> None:
-    if not isinstance(rule, dict) or set(rule) != {"field", "value", "target_dir"}:
-        raise ValueError("규칙에는 field, value, target_dir만 필요합니다")
-    _validate_path(rule["target_dir"], allow_root=True)
-    field, value = rule["field"], rule["value"]
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("규칙 값은 비어 있지 않은 문자열이어야 합니다")
-    if field == "ext":
-        if value != value.lower() or not re.fullmatch(r'\.[^.\s/\\:*?"<>|\x00]+', value):
-            raise ValueError("확장자는 .pdf처럼 점을 포함한 소문자여야 합니다")
-    elif field == "modified_year":
-        if not re.fullmatch(r"[0-9]{4}", value) or value == "0000":
-            raise ValueError("수정 연도는 YYYY 형식이어야 합니다 (0001~9999)")
-    elif field == "modified_month":
-        if not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", value) or value.startswith("0000"):
-            raise ValueError("수정 연월은 YYYY-MM 형식이어야 합니다 (01~12월)")
-    elif field != "name_contains":
-        raise ValueError("지원하지 않는 규칙 필드입니다")
-
-
-def _matches(file: ScannedFile, rule: Rule) -> bool:
-    """검증한 규칙을 스캐너의 소문자 확장자와 UTC 수정 시각에 대조한다."""
-    field, value = rule["field"], rule["value"]
-    if field == "ext":
-        return file["ext"] == value
-    if field == "name_contains":
-        return value in file["name"]
-    # YYYY와 YYYY-MM은 모두 표준 mtime의 접두어다.
-    return file["mtime"].startswith(value)
-
-
-def classify_rules(files: list[ScannedFile], rules: list[Rule]) -> list[PlanItem]:
-    """규칙을 먼저 모두 검사한 뒤 선택 파일마다 첫 일치만 계획에 넣는다."""
-    if not isinstance(rules, list):
-        raise ValueError("규칙은 목록이어야 합니다")
-    for rule in rules:
-        _validate_rule(rule)
-
-    items: list[PlanItem] = []
-    for file_id, file in _selected_files(files).items():
-        for rule in rules:
-            if _matches(file, rule):
-                name, directory = file["name"], rule["target_dir"]
-                _validate_name(name)
-                target = name if directory == "." else f"{directory}/{name}"
-                reason = f"{rule['field']} 규칙 일치 ({rule['value']})"
-                items.append(_plan_item(len(items) + 1, file_id, target, reason))
-                break
-    return items
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:

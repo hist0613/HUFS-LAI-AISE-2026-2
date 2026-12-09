@@ -6,7 +6,7 @@ from copy import deepcopy
 from unittest.mock import patch
 
 import classifier
-from models import LLMRequest, PlanItem, Rule, ScannedFile
+from models import LLMRequest, ScannedFile
 
 
 def sample(file_id: str = "f1", name: str = "보고서.pdf", selected: bool = True) -> ScannedFile:
@@ -15,75 +15,9 @@ def sample(file_id: str = "f1", name: str = "보고서.pdf", selected: bool = Tr
             "size_bytes": 123, "mtime": "2026-01-31T23:59:59Z", "selected": selected}
 
 
-PDF: Rule = {"field": "ext", "value": ".pdf", "target_dir": "문서/PDF"}
 ROW = {"file_id": "f1", "target_rel_path": "문서/보고서.pdf", "reason": "보고서"}
 NOTE = {"file_id": "f2", "target_rel_path": "메모/노트.txt", "reason": "필기"}
 ARGS = {"endpoint": "mock", "model": "test"}
-
-
-class RuleTests(unittest.TestCase):
-    def test_selection_priority_order_and_no_mutation(self):
-        files = [sample(), sample("f2", "노트.txt"), sample("f3", selected=False),
-                 sample("f4", "다른.txt")]
-        rules = [PDF.copy(), {"field": "name_contains", "value": "보고", "target_dir": "."},
-                 {"field": "name_contains", "value": "노트", "target_dir": "."}]
-        before = deepcopy((files, rules))
-        items = classifier.classify_rules(files, rules)
-        self.assertEqual((files, rules), before)
-        self.assertEqual([(i["plan_id"], i["file_id"], i["target_rel_path"]) for i in items],
-                         [("p_0001", "f1", "문서/PDF/보고서.pdf"), ("p_0002", "f2", "노트.txt")])
-        for item in items:
-            self.assertEqual(set(item), PlanItem.__required_keys__)
-            self.assertEqual(item["action"], "symlink")
-            self.assertIs(item["approved"], False)
-            self.assertTrue(item["reason"])
-
-    def test_year_and_month_check_both_components(self):
-        files = [sample(), dict(sample("f2"), mtime="2026-02-01T00:00:00Z"),
-                 dict(sample("f3"), mtime="2025-01-01T00:00:00Z")]
-        rules = [{"field": "modified_month", "value": "2026-01", "target_dir": "1월"},
-                 {"field": "modified_year", "value": "2026", "target_dir": "올해"}]
-        items = classifier.classify_rules(files, rules)
-        self.assertEqual([i["target_rel_path"] for i in items], ["1월/보고서.pdf", "올해/보고서.pdf"])
-
-    def test_no_match_or_empty_input(self):
-        self.assertEqual(classifier.classify_rules([sample()], []), [])
-        self.assertEqual(classifier.classify_rules([], [PDF]), [])
-        self.assertEqual(classifier.classify_rules([sample("f2", "노트.txt")], [PDF]), [])
-
-    def test_invalid_rule_even_without_files_or_after_first_match(self):
-        for rule in (None, {}, dict(PDF, extra=True), dict(PDF, field="date"),
-                     dict(PDF, value=2026), dict(PDF, target_dir=None),
-                     dict(PDF, field="name_contains", value="  ")):
-            for files in ([], [sample()]):
-                with self.subTest(rule=rule, files=files), self.assertRaises(ValueError):
-                    classifier.classify_rules(files, [PDF, rule])
-
-    def test_validation_precedes_file_iteration(self):
-        with patch("classifier._selected_files", side_effect=AssertionError("파일 접근")):
-            with self.assertRaises(ValueError):
-                classifier.classify_rules([sample()], [PDF, dict(PDF, value="pdf")])
-
-    def test_bad_formats(self):
-        bad = {"ext": ["", ".", "pdf", "..pdf", ".PDF", ".p df", ".a/b", ".a\\b", ".*", ".a.b"],
-               "modified_year": ["26", "0000", "20260", "２０２６", "2026-01"],
-               "modified_month": ["2026", "2026-1", "0000-01", "2026-00", "2026-13", "2026-01-01"]}
-        for field, values in bad.items():
-            for value in values:
-                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
-                    classifier.classify_rules([], [dict(PDF, field=field, value=value)])
-
-    def test_bad_target_dir_or_filename(self):
-        for path in ("", "..", "a/../b", "C:docs", "/tmp", r"a\b", "a//b"):
-            with self.subTest(path=path), self.assertRaises(ValueError):
-                classifier.classify_rules([], [dict(PDF, target_dir=path)])
-        with self.assertRaises(ValueError):
-            classifier.classify_rules([sample(name="../보고서.pdf")], [PDF])
-
-    def test_ambiguous_source_id(self):
-        for selected in (True, False):
-            with self.subTest(selected=selected), self.assertRaises(ValueError):
-                classifier.classify_rules([sample(), sample(selected=selected)], [PDF])
 
 
 class ResponseTests(unittest.TestCase):
@@ -183,6 +117,18 @@ class LLMTests(unittest.TestCase):
             with self.subTest(key=key), patch("classifier._call_llm") as call:
                 with self.assertRaises(ValueError):
                     classifier.classify_llm(request, **ARGS)
+                call.assert_not_called()
+
+    def test_invalid_source_ids_block_request_and_response_parsing(self):
+        cases = [[sample(file_id=value)] for value in ("", " ", None, 1, [])]
+        cases.extend([sample(), sample(selected=selected)] for selected in (True, False))
+        for files in cases:
+            with self.subTest(files=files), patch("classifier._call_llm") as call:
+                self.request["files"] = files
+                with self.assertRaises(ValueError):
+                    classifier.classify_llm(self.request, **ARGS)
+                with self.assertRaises(ValueError):
+                    classifier.parse_llm_response("[]", files)
                 call.assert_not_called()
 
     def test_llm_propagates_engine_errors(self):

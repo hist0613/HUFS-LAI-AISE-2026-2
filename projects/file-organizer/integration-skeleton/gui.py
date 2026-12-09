@@ -1,5 +1,7 @@
 """Role D: tkinter 기본 화면과 이벤트 자리. 처리 로직은 공통 핵심 모듈에 둔다."""
 
+from __future__ import annotations
+
 import copy
 import tkinter as tk
 from collections.abc import Callable
@@ -15,6 +17,7 @@ import safety
 import scanner
 import workflow
 from models import Action, Excerpt, JournalEntry, LLMRequest, Method, Plan, Rule, ScannedFile
+from replay import read_replay_entries, replay_steps, show_replay
 
 
 def _default_state() -> dict[str, Any]:
@@ -311,6 +314,16 @@ def on_history() -> None:
         _STATE["last_notice"] = f"이력 {len(entries)}건을 조회했습니다."
 
 
+def on_replay(parent: tk.Misc) -> None:
+    """선택한 과거 작업의 JSONL을 읽고 리플레이 창을 연다."""
+    selected = filedialog.askopenfilename(
+        parent=parent, title="재생할 실행 기록 선택", filetypes=[("실행 기록", "*.jsonl")]
+    )
+    if selected:
+        steps = replay_steps(read_replay_entries(str(Path(selected).absolute())))
+        show_replay(parent, steps)
+
+
 def resume_interrupted_job(plan_path: str, journal_path: str) -> list[JournalEntry]:
     """저장 계획과 기존 기록으로 중단된 작업을 재개한다."""
     loaded = planner.load_plan(str(Path(plan_path).resolve()))
@@ -529,6 +542,10 @@ def launch(
     history.heading("status", text="실행 상태")
     history.heading("message", text="기록 / 충돌 안내")
     history.pack(fill="x", padx=10, pady=8)
+    if not demo:
+        ttk.Button(root, text="이력 리플레이", command=lambda: invoke(lambda: on_replay(root))).pack(
+            anchor="e", padx=10, pady=(0, 8)
+        )
     if demo:
         from demo import connect_gui
 

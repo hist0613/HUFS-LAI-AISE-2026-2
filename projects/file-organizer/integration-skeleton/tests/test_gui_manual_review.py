@@ -27,6 +27,11 @@ def click_row(tree, item, *, state=0):
     tree.event_generate("<ButtonRelease-1>", x=x + 100, y=y + height // 2, state=state)
 
 
+def action_button(root, action):
+    return next((widget for widget in descendants(root.children["manual"])
+                 if isinstance(widget, ttk.Radiobutton) and widget.cget("value") == action), None)
+
+
 @pytest.fixture
 def manual_review(tk_root, tmp_path):
     source, target = tmp_path / "source", tmp_path / "target"
@@ -104,6 +109,77 @@ def test_drag_to_another_folder_resets_approvals_for_review(manual_review):
     prepared = gui.get_state()["plan"]
     assert prepared["items"][0]["target_rel_path"] == "other/first.txt"
     assert not any(item["approved"] for item in prepared["items"])
+
+
+def test_switch_reviewed_symlink_plan_to_move_requires_confirmation_and_reapproval(manual_review):
+    root, buttons, _, _, plan = manual_review
+    for item in plan["items"]:
+        item.update(action="symlink", approved=True)
+    root.event_generate("<<ExecutionResults>>")
+    move = action_button(root, "move")
+    symlink = action_button(root, "symlink")
+    assert move is not None and symlink is not None and symlink.instate(["selected"])
+
+    with patch("gui.messagebox.askyesno", return_value=False) as decline:
+        move.invoke()
+    decline.assert_called_once()
+    assert gui.get_state()["plan"] is plan and symlink.instate(["selected"])
+    assert all(item["approved"] for item in plan["items"])
+
+    with patch("gui.messagebox.askyesno", return_value=True) as confirm:
+        move.invoke()
+    confirm.assert_called_once()
+    updated = gui.get_state()["plan"]
+    assert move.instate(["selected"])
+    assert gui.get_state()["action"] == "move"
+    assert [item["target_rel_path"] for item in updated["items"]] == [item["target_rel_path"] for item in plan["items"]]
+    assert all(item["action"] == "move" and not item["approved"] for item in updated["items"])
+    assert buttons["승인 항목 실행"].instate(["disabled"])
+
+    updated["items"][0]["approved"] = True
+    with patch("gui.messagebox.askyesno") as confirm:
+        symlink.invoke()
+    confirm.assert_not_called()
+    assert symlink.instate(["selected"])
+    assert all(item["action"] == "symlink" and not item["approved"] for item in gui.get_state()["plan"]["items"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows TxF integration")
+def test_gui_moves_only_the_reapproved_file_to_its_suggested_path_and_undoes_it(manual_review):
+    root, buttons, after, history, plan = manual_review
+    try:
+        safety.check_execution_support(plan)
+    except (OSError, RuntimeError, ValueError) as error:
+        pytest.skip(f"TxF unavailable: {error}")
+    source, target = Path(plan["source_root"]), Path(plan["output_root"])
+    for item in plan["items"]:
+        item.update(action="symlink", approved=True)
+    root.event_generate("<<ExecutionResults>>")
+    move = action_button(root, "move")
+    assert move is not None
+
+    with patch("gui.messagebox.askyesno", side_effect=[True, False, True, True]) as confirm:
+        move.invoke()
+        after.selection_set("item:2")
+        buttons["선택 항목 승인"].invoke()
+        buttons["승인 항목 실행"].invoke()
+        assert (source / "second.txt").is_file() and not list(target.iterdir())
+
+        buttons["승인 항목 실행"].invoke()
+        moved = target / "sorted" / "second.txt"
+        assert moved.is_file() and not moved.is_symlink()
+        assert moved.read_text(encoding="utf-8") == "second.txt"
+        assert not (source / "second.txt").exists()
+        assert (source / "first.txt").is_file() and (source / "third.txt").is_file()
+        result = gui.get_state()["jobs"][0]
+        assert [entry["action"] for entry in journal.read_entries(result["journal_path"])] == ["move"]
+
+        history.selection_set("job:0")
+        buttons["선택 이력 되돌리기"].invoke()
+    assert confirm.call_count == 4
+    final_warning = confirm.call_args_list[2].args[1]
+    assert "1개" in final_warning and str(source) in final_warning and str(target) in final_warning
+    assert (source / "second.txt").is_file() and not moved.exists()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows TxF integration")

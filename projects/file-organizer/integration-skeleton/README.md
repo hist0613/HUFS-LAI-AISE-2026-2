@@ -18,6 +18,28 @@ python -m unittest discover -s tests -v
 GUI 처리 버튼은 미구현 안내를 띄웁니다. 실제 탐색·분류·API 호출·파일 변경은 하지 않습니다.
 `python main.py --cli SOURCE OUTPUT`은 미구현 안내와 종료 코드 1을 반환합니다.
 
+## Windows에서 저장된 Plan 실행·원복
+
+관리자 권한의 Windows Python 3.11 이상과 TxF를 지원하는 로컬 NTFS 볼륨을 사용합니다.
+원본 폴더, 출력 폴더의 부모, 작업 기록의 부모가 있어야 합니다. 실제 이동은 동일 볼륨에서 실행합니다.
+아직 스캔·분류 UI가 연결되지 않아 이 경로의 입력은 [models.py](models.py)의 Plan 형식 JSON입니다.
+
+```powershell
+python -m pip install -r requirements.txt
+python main.py --plan plan.json --journal job.jsonl
+python main.py --undo job.jsonl
+```
+
+첫 명령행 실행은 출력 폴더 옆에 `<출력 이름>.japa-<작업 ID>` 미리보기를 만듭니다.
+탐색기에서 확인한 뒤 콘솔에서 `y`를 입력하면 제안 목록 전체를 새로 승인합니다.
+저장된 승인 값은 실행 동의로 사용하지 않습니다. 거절하면 미리보기만 정리합니다.
+미리보기를 보는 도중 프로세스를 강제 종료한 경우 해당 임시 폴더가 남을 수 있습니다.
+
+작업마다 새 기록 경로를 지정하세요. 최종 파일 작업과 원복에 필요한 기록은 한 번에 커밋됩니다.
+원복은 커밋 직후의 파일 식별 정보·크기·수정 시각, 링크 대상, 원래 경로의 점유 여부를 확인합니다.
+충돌 시 이번 원복 전체를 취소합니다. 다른 파일이 들어간 폴더는 보존합니다.
+미리보기부터 원복까지의 Windows 통합 테스트는 `python -m unittest discover -s tests -v`로 실행합니다.
+
 ## Mock 데이터로 실행하기
 
 ```powershell
@@ -51,5 +73,4 @@ tkinter는 Windows 일반 Python 설치에 포함됩니다. Linux에서 GUI를 �
 - [models.py](models.py): 모든 모듈이 공유하는 JSON 데이터 타입.
 - [workflow.py](workflow.py): 실제로 작성된 최소 연결 코드.
 
-테스트는 import/타입/Mock 기반 연결을 확인합니다. 안전 검증, 파일 실행, 복구 기능이
-완성됐음을 뜻하지 않습니다. 핵심 함수의 `NotImplementedError`를 담당자가 채워 넣습니다.
+스켈레톤 계약 테스트는 import/타입/Mock 기반 연결을 확인합니다. C의 Windows 동작은 tests/test_txf.py가 실제 임시 NTFS 파일로 검증합니다.

@@ -57,31 +57,48 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+_LAST_FAILURE_DETAIL: dict[str, object] = {}
+
+
+def get_last_failure_detail() -> dict[str, object]:
+    """직전 LLM 호출 또는 응답 파싱 실패의 진단 정보를 반환한다(인증 정보 제외)."""
+    return dict(_LAST_FAILURE_DETAIL)
+
+
 def parse_llm_response(response_json: str, files: list[ScannedFile]) -> list[PlanItem]:
     """JSON 배열 전체를 검증한다. 오류가 있으면 부분 계획도 반환하지 않는다."""
-    if not isinstance(response_json, str):
-        raise ValueError("LLM 응답은 JSON 문자열이어야 합니다")
     try:
-        rows = json.loads(response_json, object_pairs_hook=_unique_fields)
-    except RecursionError as error:
-        raise ValueError("LLM 응답의 중첩이 너무 깊습니다") from error
-    if not isinstance(rows, list):
-        raise ValueError("LLM 응답 최상위는 배열이어야 합니다")
+        if not isinstance(response_json, str):
+            raise ValueError("LLM 응답은 JSON 문자열이어야 합니다")
+        try:
+            rows = json.loads(response_json, object_pairs_hook=_unique_fields)
+        except RecursionError as error:
+            raise ValueError("LLM 응답의 중첩이 너무 깊습니다") from error
+        if not isinstance(rows, list):
+            raise ValueError("LLM 응답 최상위는 배열이어야 합니다")
 
-    remaining = _selected_files(files)
-    items: list[PlanItem] = []
-    for index, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or set(row) != {"file_id", "target_rel_path", "reason"}:
-            raise ValueError(f"{index}번째 항목의 필드가 잘못되었습니다")
-        if not all(isinstance(value, str) for value in row.values()):
-            raise ValueError(f"{index}번째 항목의 값은 모두 문자열이어야 합니다")
-        file_id = row["file_id"]
-        if file_id not in remaining:
-            raise ValueError(f"{index}번째 file_id가 미등록, 미선택 또는 중복입니다")
-        del remaining[file_id]
-        _validate_path(row["target_rel_path"])
-        items.append(_plan_item(index, file_id, row["target_rel_path"], row["reason"]))
-    return items
+        remaining = _selected_files(files)
+        items: list[PlanItem] = []
+        for index, row in enumerate(rows, 1):
+            if not isinstance(row, dict) or set(row) != {"file_id", "target_rel_path", "reason"}:
+                raise ValueError(f"{index}번째 항목의 필드가 잘못되었습니다")
+            if not all(isinstance(value, str) for value in row.values()):
+                raise ValueError(f"{index}번째 항목의 값은 모두 문자열이어야 합니다")
+            file_id = row["file_id"]
+            if file_id not in remaining:
+                raise ValueError(f"{index}번째 file_id가 미등록, 미선택 또는 중복입니다")
+            del remaining[file_id]
+            _validate_path(row["target_rel_path"])
+            items.append(_plan_item(index, file_id, row["target_rel_path"], row["reason"]))
+        return items
+    except ValueError as error:
+        preview = response_json[:2000] if isinstance(response_json, str) else repr(response_json)[:2000]
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "parse_llm_response",
+            "raw_response": preview,
+            "error": str(error),
+        })
+        raise
 
 
 _INSTRUCTIONS = (
@@ -110,6 +127,7 @@ def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -
     빈 인자는 JAPA_LLM_ENDPOINT/MODEL 환경 변수를 사용하고, 미설정 시 기본값을 쓴다.
     TIMEOUT(초, 기본 30), API_KEY도 JAPA_LLM_ 접두사의 환경 변수로 받는다.
     """
+    _LAST_FAILURE_DETAIL.clear()
     endpoint = endpoint.strip() or os.environ.get("JAPA_LLM_ENDPOINT", DEFAULT_LLM_ENDPOINT).strip()
     model = model.strip() or os.environ.get("JAPA_LLM_MODEL", DEFAULT_LLM_MODEL).strip()
     try:
@@ -120,6 +138,11 @@ def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -
                 or address.port == 0 or not model or not math.isfinite(timeout) or timeout <= 0):
             raise ValueError
     except ValueError:
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "config",
+            "model": model,
+            "reason": "invalid endpoint, model, or timeout",
+        })
         raise RuntimeError("LLM endpoint, model, timeout 설정을 확인하세요") from None
 
     payload = {"model": model, "stream": False, "messages": [
@@ -136,12 +159,33 @@ def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -
         with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
             raw = response.read(_MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
+        try:
+            body_preview = error.read(2000).decode("utf-8", errors="replace")
+        except OSError:
+            body_preview = ""
         error.close()
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "http_error",
+            "model": model,
+            "http_status": error.code,
+            "body_preview": body_preview,
+        })
         raise RuntimeError(f"LLM HTTP 오류 ({error.code})") from None
-    except (URLError, OSError, HTTPException, ValueError):
+    except (URLError, OSError, HTTPException, ValueError) as error:
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "network_error",
+            "model": model,
+            "error_type": type(error).__name__,
+            "detail": str(error),
+        })
         # 서버 응답 본문·URL·인증 정보를 예외 메시지나 traceback에 노출하지 않는다.
         raise RuntimeError("LLM 서버 연결 실패 또는 응답 시간 초과") from None
     if len(raw) > _MAX_RESPONSE_BYTES:
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "response_oversized",
+            "model": model,
+            "bytes": len(raw),
+        })
         raise RuntimeError("LLM 응답이 허용 크기를 초과했습니다")
     try:
         body = json.loads(raw.decode("utf-8"))
@@ -152,6 +196,11 @@ def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -
                 or not isinstance(content, str) or not content.strip()):
             raise ValueError
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "response_format",
+            "model": model,
+            "raw_preview": raw.decode("utf-8", errors="replace")[:2000],
+        })
         raise RuntimeError("LLM 응답이 비어 있거나 형식이 잘못되었거나 완료되지 않았습니다") from None
     return content
 

@@ -6,7 +6,7 @@ import { isOnTick } from "./ticks.mjs";
 import { createMockAdapter } from "../ui/mock-adapter.mjs";
 
 // 서버에 아직 없는 규칙의 필드. 규칙을 추가하면 여기서 지운다.
-const NOT_YET = ["priceLimitRatio"];
+const NOT_YET = [];
 const assertSameKeys = (actual, expected, name) => assert.deepEqual(
   Object.keys(expected).filter((key) => !(key in actual) && !NOT_YET.includes(key)), [], `${name}에 없는 필드`);
 const buy = { stockId: "samsong", side: "buy", type: "market", quantity: 2 };
@@ -32,7 +32,7 @@ test("상태는 화면 계약(mock-adapter)과 같은 필드를 갖고 호가는
   withServer(async (send) => {
     await send("POST", "/orders", buy);
     await send("POST", "/orders", { ...buy, type: "limit", price: 40_000, quantity: 1 });
-    for (let i = 0; i < 10; i += 1) await send("POST", "/turns"); // 18턴 배당
+    for (let i = 0; i < 10; i += 1) await send("POST", "/turns"); // 10·15턴 배당
     const { body: state } = await send("GET", "/state");
     const mock = createMockAdapter().getState();
     const mockTrade = mock.history.find((entry) => entry.type === "BUY");
@@ -59,7 +59,7 @@ test("주문은 FILLED·OPEN 결과를 주고, 취소는 문자열 주문 ID로 
     const filled = await send("POST", "/orders", buy);
     assert.equal(filled.status, 201);
     assert.deepEqual([filled.body.ok, filled.body.code, filled.body.order], [true, "FILLED", null]);
-    assert.deepEqual([filled.body.trade.type, filled.body.trade.price, filled.body.trade.netAmount], ["BUY", 50_000, 100_015]);
+    assert.deepEqual([filled.body.trade.type, filled.body.trade.price, filled.body.trade.netAmount], ["BUY", 50_100, 100_215]);
 
     const open = await send("POST", "/orders", { ...buy, side: "sell", type: "limit", price: 60_000 });
     assert.equal(open.body.code, "OPEN");
@@ -88,16 +88,46 @@ test("턴 결과에 체결된 지정가 주문·배당이 담기고, 다시 시�
   withServer(async (send, market) => {
     const initial = (await send("GET", "/state")).body;
     await send("POST", "/orders", buy);
-    for (let i = 0; i < 9; i += 1) await send("POST", "/turns");
+    for (let i = 0; i < 11; i += 1) await send("POST", "/turns"); // 19턴
     const current = (await send("GET", "/state")).body.stocks[0].candles.at(-1).close;
     await send("POST", "/orders", { ...buy, type: "limit", price: current - 1_000, quantity: 1 });
     market.random.normal = () => -10; // 다음 턴 가격을 크게 내려 지정가에 닿게 한다
     const { body } = await send("POST", "/turns");
-    assert.equal(body.state.turn, 18);
+    assert.equal(body.state.turn, 20); // 삼송전자 배당 턴. 이번 턴에 체결된 1주까지 3주에 지급한다
     assert.deepEqual(body.filledOrders.map((order) => order.status), ["FILLED"]);
-    assert.deepEqual(body.dividends.map((entry) => entry.netAmount), [1_000]);
+    const perShare = Math.round(body.state.stocks[0].candles.at(-1).close * 0.004);
+    assert.deepEqual(body.dividends.map((entry) => [entry.quantity, entry.netAmount]), [[3, perShare * 3]]);
     assert.ok(body.events.some((event) => event.category === "dividend"));
 
     const reset = await send("POST", "/reset", { seed: 2026 });
     assert.deepEqual([reset.body.ok, reset.body.state], [true, initial]);
+  }));
+
+test("종목 10개의 ID·코드·이름·업종·시작가가 화면 데모와 같다", () =>
+  withServer(async (send) => {
+    const pick = (stocks) => stocks.map(({ id, code, name, sector }) => ({ id, code, name, sector }));
+    const { body: state } = await send("GET", "/state");
+    const mock = createMockAdapter().getState();
+    assert.equal(state.stocks.length, 10);
+    assert.deepEqual(pick(state.stocks), pick(mock.stocks));
+    assert.deepEqual(state.stocks.map((stock) => stock.candles.at(-1).close), mock.stocks.map((stock) => stock.candles[0].open));
+  }));
+
+test("뉴스 계약은 가격과 구독 상태를 갱신하고 잘못된 뉴스와 장마감 요청은 거부한다", () =>
+  withServer(async (send, market) => {
+    const before = (await send("GET", "/state")).body;
+    const event = { stockId: "samsong", headline: "[예제] 신규 계약", changePercent: 2 };
+    const applied = await send("POST", "/events", event);
+    assert.equal(applied.status, 201);
+    assert.equal(applied.body.ok, true);
+    assert.ok(applied.body.state.stocks[0].candles.at(-1).close > before.stocks[0].candles.at(-1).close);
+    assert.equal(applied.body.state.events[0].headline, event.headline);
+    const invalid = await send("POST", "/events", { ...event, stockId: "missing" });
+    assert.equal(invalid.body.ok, false);
+    assert.deepEqual(invalid.body.state, applied.body.state);
+    while (market.remainingTurns() > 0) market.advanceTurn();
+    const closed = (await send("GET", "/state")).body;
+    const rejected = await send("POST", "/events", event);
+    assert.equal(rejected.body.ok, false);
+    assert.deepEqual(rejected.body.state, closed);
   }));

@@ -20,3 +20,13 @@ export function roundToTick(price) {
 export function isOnTick(price) {
   return Number.isSafeInteger(price) && price > 0 && price % tickSize(price) === 0;
 }
+
+// 호가 단위에 맞는 가격의 한 호가 위·아래
+export const tickUp = (price) => price + tickSize(price);
+export const tickDown = (price) => Math.max(1, price - tickSize(price - 1));
+
+// 기준가 ±ratio 안에서 가장 바깥의 호가 (상한가·하한가). ui/utils.mjs의 priceLimits와 같은 계산이다.
+export function priceLimits(base, ratio) {
+  const low = Math.max(1, base - base * ratio), high = base + base * ratio;
+  return { lower: Math.ceil(low / tickSize(low)) * tickSize(low), upper: Math.floor(high / tickSize(high)) * tickSize(high) };
+}

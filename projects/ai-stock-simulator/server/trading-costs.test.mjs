@@ -5,18 +5,18 @@ import { calculateTradingCost } from "./trading-costs.mjs";
 
 const order = (side, quantity, extra = {}) => ({ stockId: "samsong", side, quantity, type: "market", ...extra });
 
-test("원 단위 비용 반올림과 동일 가격 왕복 거래의 현금·손익", () => {
+test("원 단위 비용 반올림과 최우선 호가 왕복 거래의 현금·손익", () => {
   assert.deepEqual(calculateTradingCost("buy", 50_000, 1), { amount: 50_000, fee: 7, tax: 0, netAmount: 50_007 });
   const market = new Market({ seed: 2026 });
   const buy = market.placeOrder(order("buy", 2)).trade;
   const sell = market.placeOrder(order("sell", 2)).trade;
-  assert.equal(buy.netAmount, 100_015);
-  assert.deepEqual([sell.amount, sell.fee, sell.tax, sell.netAmount], [100_000, 15, 180, 99_805]);
+  assert.equal(buy.netAmount, 100_215); // 매도 1호가 50,100에 매수
+  assert.deepEqual([sell.amount, sell.fee, sell.tax, sell.netAmount], [100_000, 15, 180, 99_805]); // 매수 1호가 50,000
   const game = market.snapshot();
-  assert.equal(game.cash, 999_790);
+  assert.equal(game.cash, 999_590);
   assert.equal(game.totalFees, 210);
-  assert.equal(game.profit, -210);
-  assert.equal(sell.realizedProfit, 0); // 기존 필드는 비용 차감 전 매매 차익
+  assert.equal(game.profit, -410); // 비용 210원 + 호가 차이 200원
+  assert.equal(sell.realizedProfit, -200); // 기존 필드는 비용 차감 전 매매 차익
   market.reset({ seed: 2026 });
   assert.equal(market.snapshot().totalFees, 0);
   assert.equal(market.snapshot().cash, 1_000_000);

@@ -16,7 +16,7 @@ SENSORS_PER_S = 30  # 센서는 카메라처럼 1초에 30번 읽는다. 스텝�
 ROAD_HALF_M = 4.0  # 차가 지나간 길에서 옆으로 이보다 멀어지면 길을 벗어난 것이다. 피하느라 비킨 비행은 3.1 m까지였다
 
 
-def run_episode(seed, decide, seconds, video=None):
+def run_episode(seed, decide, seconds, video=None, stop_at_hit=False):
     """decide로 드론을 날리고 결과를 돌려준다. decide는 판단 이름(DECIDERS)이나 load_decider가 만든 함수다."""
     choose = decide if callable(decide) else load_decider(decide)
     sim = Sim(seed, randomize_obstacles=True)  # 시드마다 장애물 순서와 위치도 달라진다
@@ -31,7 +31,7 @@ def run_episode(seed, decide, seconds, video=None):
         (save_mp4(video) if video else nullcontext()) as writer,
         (record(sim, hud=True) if video else nullcontext()) as capture,
     ):
-        while sim.t < seconds and max_x < COURSE_FINISH_X:
+        while sim.t < seconds and max_x < COURSE_FINISH_X and not (stop_at_hit and sim.collisions):
             if sim.t >= next_sense_s:
                 obs = observe(sim)
                 next_sense_s += 1 / SENSORS_PER_S

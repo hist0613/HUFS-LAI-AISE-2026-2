@@ -4,12 +4,17 @@ import { Router } from "express";
 import { GameError } from "./market.mjs";
 import { toContractState } from "./contract.mjs";
 
-export function createContractRouter(market) {
+export function createContractRouter(market, { newsDesk = null } = {}) {
   const router = Router();
   const state = () => toContractState(market.snapshot());
 
   // 화면 전체 상태
   router.get("/state", (req, res) => res.json(state()));
+
+  router.post("/events", (req, res) => {
+    market.applyNews(req.body);
+    res.status(201).json({ ok: true, message: "뉴스를 시장 가격에 반영했습니다.", state: state() });
+  });
 
   // 주문. 즉시 체결이면 code "FILLED"와 trade, 대기면 code "OPEN"과 order를 준다.
   router.post("/orders", (req, res) => {
@@ -32,6 +37,7 @@ export function createContractRouter(market) {
   router.post("/turns", (req, res) => {
     const pending = market.snapshot().orders;
     market.advanceTurn();
+    newsDesk?.afterTurn(); // 확률로 AI 뉴스 발행. 응답을 기다리지 않아 다음 상태 조회에서 보인다.
     const game = market.snapshot();
     const next = toContractState(game);
     const remaining = new Set(game.orders.map((order) => order.id));
@@ -55,6 +61,19 @@ export function createContractRouter(market) {
   router.post("/reset", (req, res) => {
     market.reset({ seed: req.body?.seed ?? Date.now() });
     res.json({ ok: true, state: state() });
+  });
+
+  // AI 뉴스 한 건을 만들어 지금 턴에 반영한다. 본문 { "stockId": "samsong" }은 선택.
+  // AI를 못 쓰면 예제 뉴스로 대신하고 code "EXAMPLE"로 알려 준다.
+  router.post("/news/generate", async (req, res) => {
+    if (!newsDesk) throw new GameError("뉴스 생성 기능이 꺼져 있습니다.", 503);
+    const { news, source, reason } = await newsDesk.publish({ stockId: req.body?.stockId });
+    const next = state();
+    res.status(201).json({
+      ok: true, code: source === "ai" ? "AI" : "EXAMPLE",
+      message: source === "ai" ? "AI 뉴스를 반영했습니다." : "AI 뉴스를 만들지 못해 예제 뉴스를 반영했습니다.",
+      reason: reason ?? null, event: next.events.find((event) => event.id === `news-${news.id}`), state: next,
+    });
   });
 
   // 규칙 위반은 계약대로 ok: false 결과로 돌려준다. 상태는 바뀌지 않는다.

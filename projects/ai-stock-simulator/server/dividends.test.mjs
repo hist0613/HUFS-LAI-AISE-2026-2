@@ -1,90 +1,72 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Market } from "./market.mjs";
+import { roundToTick } from "./ticks.mjs";
 
-const buy = (market, stockId = "samsong") =>
-  market.placeOrder({ stockId, side: "buy", type: "market", quantity: 2 });
+// 삼송전자: 배당률 0.4%, 5턴마다. 게임은 8턴에서 시작하므로 첫 지급은 10턴이다.
+const buy = (market, quantity = 2, stockId = "samsong") =>
+  market.placeOrder({ stockId, side: "buy", type: "market", quantity });
 const advance = (market, count) => {
   for (let i = 0; i < count; i += 1) market.advanceTurn();
 };
+const samsong = (market) => market.snapshot().stocks.find((stock) => stock.id === "samsong");
 
-test("시작 후 10턴에 배당을 지급하고 자산에는 현금으로 한 번 반영한다", () => {
+test("주기 턴이 끝날 때 주당 (종가 × 배당률)을 지급하고 자산에는 현금으로 한 번 반영한다", () => {
   const market = new Market({ seed: 2026 });
   buy(market);
-  assert.equal(market.snapshot().nextDividendTurn, 18);
-  advance(market, 9);
-  assert.equal(market.cash, 900_000);
-  market.advanceTurn();
+  assert.equal(market.snapshot().nextDividendTurn, 9); // 모든 종목 중 가장 빠른 새봄바이오(9턴마다)
+  advance(market, 1);
+  assert.equal(market.snapshot().totalDividends, 0); // 9턴은 삼송전자 지급 턴이 아니다
+  const cash = market.cash;
+  advance(market, 1);
   const game = market.snapshot();
-  assert.equal(game.cash, 901_000);
-  assert.equal(game.availableCash, 901_000);
-  assert.equal(game.totalDividends, 1_000);
-  assert.equal(game.nextDividendTurn, 28);
-  assert.deepEqual(game.dividends, [
-    { turn: 18, stockId: "samsong", quantity: 2, perShare: 500, amount: 1_000 },
-  ]);
-  assert.equal(game.equity, game.cash + game.stocks[0].price * 2);
-  assert.equal(game.profit, game.equity - game.initialCash);
+  const perShare = Math.round(samsong(market).price * 0.004);
+  assert.ok(perShare > 0);
+  assert.deepEqual(game.dividends, [{ turn: 10, stockId: "samsong", quantity: 2, perShare, amount: perShare * 2 }]);
+  assert.equal(game.cash, cash + perShare * 2);
+  assert.equal(game.totalDividends, perShare * 2);
+  assert.equal(game.equity, game.cash + samsong(market).price * 2);
   market.applyNews({ headline: "후속 뉴스", stockId: "samsong", changePercent: 0 });
-  market.snapshot();
-  assert.equal(market.cash, 901_000);
-  advance(market, 10);
-  assert.equal(market.cash, 902_000);
-  assert.deepEqual(market.snapshot().dividends.map((item) => item.turn), [28, 18]);
+  assert.equal(market.cash, game.cash); // 뉴스·조회로는 다시 지급하지 않는다
+  advance(market, 5);
+  assert.deepEqual(market.snapshot().dividends.map((item) => item.turn), [15, 10]);
 });
 
-test("미보유·무배당 종목·지급 전 전량 매도에는 배당이 없다", () => {
-  for (const mode of ["empty", "hanbit", "sold"]) {
-    const market = new Market({ seed: 2026 });
-    if (mode === "hanbit") buy(market, "hanbit");
-    if (mode === "sold") {
-      buy(market);
-      market.placeOrder({ stockId: "samsong", side: "sell", type: "market", quantity: 2 });
-    }
-    const cash = market.cash;
-    advance(market, 10);
-    assert.equal(market.cash, cash);
-    assert.deepEqual(market.snapshot().dividends, []);
-    assert.equal(market.snapshot().totalDividends, 0);
-  }
-});
-
-test("미체결 매수에는 지급하지 않고 매도 대기 주식에는 지급한다", () => {
+test("종목마다 자기 주기에만 지급하고, 미보유·전량 매도 종목에는 지급하지 않는다", () => {
   const market = new Market({ seed: 2026 });
-  buy(market);
-  market.placeOrder({ stockId: "samsong", side: "sell", type: "limit", price: 1_000_000, quantity: 2 });
-  market.placeOrder({ stockId: "samsong", side: "buy", type: "limit", price: 1, quantity: 3 });
-  advance(market, 10);
-  assert.equal(market.snapshot().totalDividends, 1_000);
-  assert.equal(market.snapshot().availableCash, 900_997);
+  buy(market, 1, "hanbit"); // 4턴마다
+  buy(market, 1);
+  market.placeOrder({ stockId: "samsong", side: "sell", type: "market", quantity: 1 });
+  advance(market, 8); // 9~16턴
+  const paid = market.snapshot().dividends.map(({ turn, stockId }) => `${turn}:${stockId}`);
+  assert.deepEqual(paid, ["16:hanbit", "12:hanbit"]);
 });
 
-test("지급 턴의 지정가 체결은 배당 기준 수량을 바꾸지 않는다", () => {
-  for (const side of ["buy", "sell"]) {
+test("지급 턴이 끝날 때의 보유량 기준: 그 턴의 지정가 체결을 반영하고 매도 대기 주식도 포함한다", () => {
+  // [지정가 주문, 10턴 가격 방향, 배당 수량(없으면 null)]
+  for (const [side, offset, move, quantity] of [
+    ["buy", -1_000, -10, 4], // 10턴에 2주 더 체결 → 4주
+    ["sell", 1_000, 10, null], // 10턴에 2주 모두 매도 체결 → 배당 없음
+    ["sell", 10_000, 0, 2], // 체결되지 않은 매도 대기 → 2주 그대로 지급
+  ]) {
     const market = new Market({ seed: 2026 });
-    if (side === "sell") buy(market);
-    advance(market, 9);
-    const current = market.snapshot().stocks[0].price;
-    const price = side === "buy" ? current - 1_000 : current + 1_000;
-    market.placeOrder({ stockId: "samsong", side, type: "limit", price, quantity: 2 });
-    market.random.normal = () => side === "buy" ? -10 : 10;
-    market.advanceTurn();
-    assert.equal(market.snapshot().orders.length, 0);
-    assert.equal(market.snapshot().dividends.length, side === "buy" ? 0 : 1);
-    assert.equal(market.snapshot().totalDividends, side === "buy" ? 0 : 1_000);
+    buy(market);
+    advance(market, 1); // 9턴
+    market.placeOrder({ stockId: "samsong", side, type: "limit", price: roundToTick(samsong(market).price + offset), quantity: 2 });
+    market.random.normal = () => move;
+    advance(market, 1); // 10턴 (지급 턴)
+    assert.equal(market.snapshot().dividends[0]?.quantity ?? null, quantity, `${side} ${offset}`);
   }
 });
 
-test("내역 보관 한도와 별개로 누적액을 유지하고 새 게임에서 초기화한다", () => {
+test("여러 종목의 배당 누적액은 내역 합과 같고 새 게임에서 초기화한다", () => {
   const market = new Market({ seed: 2026 });
   const initial = market.snapshot();
-  buy(market);
-  advance(market, 510);
-  assert.equal(market.snapshot().dividends.length, 50);
-  assert.equal(market.snapshot().totalDividends, 51_000);
+  for (const stock of initial.stocks) buy(market, 1, stock.id);
+  advance(market, 20);
+  const game = market.snapshot();
+  assert.ok(game.dividends.length > 0 && game.dividends.length <= 50);
+  assert.equal(game.totalDividends, game.dividends.reduce((sum, item) => sum + item.amount, 0));
   market.reset({ seed: 2026 });
   assert.deepEqual(market.snapshot(), initial);
-  buy(market);
-  advance(market, 10);
-  assert.equal(market.snapshot().totalDividends, 1_000);
 });

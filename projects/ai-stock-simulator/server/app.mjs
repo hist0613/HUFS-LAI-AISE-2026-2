@@ -1,12 +1,13 @@
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { Market, GameError } from "./market.mjs";
+import { createContractRouter } from "./contract-routes.mjs";
 
 const uiDir = fileURLToPath(new URL("../ui/", import.meta.url));
 
 // 서버 앱을 만든다. 실행(index.mjs)과 분리해 두어 테스트에서 따로 띄울 수 있다.
 // 게임 상태는 우선 메모리에만 보관한다. 서버를 다시 켜면 초기화된다.
-export function createApp({ market = new Market() } = {}) {
+export function createApp({ market = new Market(), newsDesk = null } = {}) {
   const app = express();
   app.locals.market = market;
   app.use(express.json());
@@ -32,6 +33,9 @@ export function createApp({ market = new Market() } = {}) {
     const count = req.body?.count ?? 1;
     if (!Number.isSafeInteger(count) || count < 1 || count > 100) {
       throw new GameError("count는 1~100 사이의 정수여야 합니다.");
+    }
+    if (count > market.remainingTurns()) {
+      throw new GameError(`남은 턴은 ${market.remainingTurns()}턴입니다.`);
     }
     for (let i = 0; i < count; i += 1) market.advanceTurn();
     res.json({ game: market.snapshot() });
@@ -60,6 +64,9 @@ export function createApp({ market = new Market() } = {}) {
     const order = market.cancelOrder(Number(req.params.id));
     res.json({ order, game: market.snapshot() });
   });
+
+  // 화면 어댑터 계약 1.0.0 모양의 API (contract-routes.mjs)
+  app.use("/api/v1", createContractRouter(market, { newsDesk }));
 
   // 거래 화면(ui/ 폴더)이 있으면 같은 주소에서 보여준다. http://localhost:3000/
   app.use(express.static(uiDir));

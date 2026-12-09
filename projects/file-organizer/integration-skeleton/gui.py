@@ -325,6 +325,7 @@ def on_replay(parent: tk.Misc) -> None:
         show_replay(parent, steps)
 
 
+
 def resume_interrupted_job(plan_path: str, journal_path: str) -> list[JournalEntry]:
     """저장 계획과 기존 기록으로 중단된 작업을 재개한다."""
     loaded = planner.load_plan(str(Path(plan_path).resolve()))

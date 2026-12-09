@@ -203,7 +203,7 @@ class RunCliTests(unittest.TestCase):
             "cli.select_files", return_value=make_files(selected=True)
         ), patch("content.extract_excerpts", return_value=excerpts) as mock_extract, patch(
             "content.build_llm_request", return_value=req
-        ), patch("cli.confirm_llm_request", return_value=True), patch(
+        ), patch("cli.confirm_llm_request", return_value=True), patch("cli._write_llm_failure_log"), patch(
             "workflow.create_plan", side_effect=RuntimeError("API 오류")
         ) as mock_create, patch("cli.review_plan") as mock_review, patch(
             "executor.execute_plan"
@@ -224,7 +224,7 @@ class RunCliTests(unittest.TestCase):
         request = {"files": make_files(), "output_dirs": [], "excerpts": []}
         with patch("safety.validate_roots"), patch("scanner.scan_files", return_value=make_files()), patch(
             "cli.select_files", return_value=make_files()
-        ), patch("cli._prepare_llm_request", return_value=request), patch(
+        ), patch("cli._prepare_llm_request", return_value=request), patch("cli._write_llm_failure_log"), patch(
             "workflow.create_plan", side_effect=ValueError("잘못된 JSON\x1b[2J")
         ) as mock_create, patch("cli.review_plan") as mock_review, patch(
             "planner.save_plan"
@@ -312,7 +312,7 @@ class RunCliTests(unittest.TestCase):
             cli.run_cli("src", "out")
         self.assertEqual(order, ["load_plan", "prepare_review", "review_plan", "execute_plan"])
 
-    def test_partial_execution_error_reports_journal_path_and_recovery(self):
+    def test_atomic_execution_error_reports_journal_path(self):
         reviewed = make_plan(approved=True)
         journal_abs = str(Path("/tmp/job.jsonl").resolve())
         with patch("safety.validate_roots"), patch("planner.load_plan", return_value=reviewed), patch(
@@ -325,7 +325,8 @@ class RunCliTests(unittest.TestCase):
             cli.run_cli("src", "out")
         out = stdout.getvalue()
         self.assertIn(journal_abs, out)
-        self.assertIn("일부 작업", out)
+        self.assertIn("함께 커밋", out)
+        self.assertNotIn("일부 작업", out)
 
     def test_resume_job_and_history_rollback_with_conflict(self):
         with patch("safety.validate_roots"), patch("os.path.lexists", return_value=True), patch("planner.load_plan", return_value=make_plan(approved=False)), patch(
@@ -374,23 +375,36 @@ class RunCliTests(unittest.TestCase):
             self.assertIn("not-json", log_text)
             self.assertIn(f"상세 오류 로그: {log_file}", stdout.getvalue())
 
-    def test_blank_journal_path_uses_default_logs_path(self):
+    def test_blank_journal_path_uses_target_directory(self):
         import tempfile
         reviewed = make_plan(approved=True)
         with tempfile.TemporaryDirectory() as tmp:
-            auto_journal = Path(tmp) / "logs" / "job-20261209-224400.jsonl"
+            reviewed["output_root"] = str(Path(tmp) / "new-target")
             with patch("safety.validate_roots"), patch("planner.load_plan", return_value=reviewed), patch(
                 "workflow.prepare_review", return_value=reviewed
             ), patch("cli.review_plan", return_value=reviewed), patch(
                 "safety.check_symlink_permission"
-            ), patch("cli._default_journal_path", return_value=auto_journal), patch(
+            ), patch(
                 "executor.execute_plan", return_value=[make_entry("COMMITTED")]
             ) as mock_exec, patch(
                 "builtins.input", side_effect=["2", "/tmp/plan.json", "", "q"]
             ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
                 cli.run_cli("src", "out")
-            mock_exec.assert_called_once_with(reviewed, str(auto_journal), move_confirmed=False)
+            auto_journal = Path(mock_exec.call_args.args[1])
+            self.assertEqual(auto_journal.parent, Path(tmp))
+            self.assertEqual(auto_journal.suffix, ".jsonl")
+            self.assertEqual(list(Path(tmp).iterdir()), [])
             self.assertIn(f"실행 기록 자동 저장 경로: {auto_journal}", stdout.getvalue())
+
+    def test_excerpt_numbers_match_the_scan_list_after_partial_selection(self):
+        first = make_files(selected=False)[0]
+        second = {**first, "file_id": "f_0002", "rel_path": "second.txt", "selected": True}
+        third = {**second, "file_id": "f_0003", "rel_path": "third.txt"}
+        with patch("builtins.input", side_effect=["1", "2 f_0003"]), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            ids = cli._excerpt_selection([first, second, third])
+        self.assertEqual(ids, ["f_0002", "f_0003"])
+        self.assertIn("2. second.txt (f_0002)", stdout.getvalue())
+        self.assertNotIn(first["rel_path"], stdout.getvalue())
 
     def test_main_menu_returns_after_completion_invalid_choice_and_error(self):
         with patch("safety.validate_roots"), patch(

@@ -69,7 +69,7 @@ class AutoReview:
             self.submitted = True
         self.check_files()
         plans, pending = workflow.create_target_plans(
-            self.source_root, self.outputs, self.request["files"], request=self.request,
+            self.source_root, self.outputs, [notice.file for notice in self.notices], request=self.request,
             reviewed_targets=self.mapping, action=action, endpoint=endpoint, model=model, cancelled=self.cancelled)
         self.check_files()
         self.plans, self.pending, self.action = plans, pending, action
@@ -109,7 +109,7 @@ class AutoReview:
                 item["approved"] = False
         self.check_execution_support()
 
-    def execute(self, journal_dir: str, *, move_confirmed: bool = False) -> list[JournalEntry]:
+    def execute(self, journal_dir: str | dict[str, str], *, move_confirmed: bool = False) -> list[JournalEntry]:
         # 승인 버튼의 중복 클릭이나 다른 호출 경로에서도 한 번만 실행한다.
         with self.lock:
             self.check_files()
@@ -121,12 +121,6 @@ class AutoReview:
                 raise ValueError("승인된 항목이 없습니다")
             if self.action == "move" and move_confirmed is not True:
                 raise ValueError("실제 이동은 최종 경고 확인이 필요합니다")
-            directory = Path(journal_dir)
-            if not directory.is_absolute() or not directory.is_dir():
-                raise ValueError("기록을 저장할 기존 절대 폴더를 선택하세요")
-            directory = directory.resolve(strict=True)
-            if any(directory.is_relative_to(Path(root).resolve(strict=True)) for root in self.source_roots):
-                raise ValueError("실행 기록은 Source 밖에 저장하세요")
             checked = [workflow.prepare_review(plan) for plan in self.plans]
             before = [[item["target_rel_path"] for item in plan["items"]] for plan in self.plans]
             after = [[item["target_rel_path"] for item in plan["items"]] for plan in checked]
@@ -142,6 +136,16 @@ class AutoReview:
                 plan["items"] = copy.deepcopy(items)
                 ids = {item["file_id"] for item in items}
                 plan["files"] = [file for file in plan["files"] if file["file_id"] in ids]
+                volume = Path(plan["output_root"]).anchor
+                choice = journal_dir.get(volume.casefold(), "") if isinstance(journal_dir, dict) else journal_dir
+                directory = Path(choice)
+                if not directory.is_absolute() or not directory.is_dir():
+                    raise ValueError(f"{volume} 드라이브에 기록을 저장할 기존 폴더를 선택하세요")
+                directory = directory.resolve(strict=True)
+                if directory.anchor.casefold() != volume.casefold():
+                    raise ValueError(f"실행 기록은 Target과 같은 드라이브({volume})에 저장하세요")
+                if any(directory.is_relative_to(Path(root).resolve(strict=True)) for root in self.source_roots):
+                    raise ValueError("실행 기록은 Source 밖에 저장하세요")
                 jobs.append((plan, str(directory / f"japa-{job_id}-{index}.jsonl")))
             # 알려진 실행 조건을 모든 Target에 대해 먼저 검사한다. 원자성은 Plan별이다.
             for plan, path in jobs:

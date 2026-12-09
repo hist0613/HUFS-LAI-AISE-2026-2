@@ -203,6 +203,14 @@ def _target_directories(output_root: str) -> list[str]:
     return sorted(result)
 
 
+def request_metadata(file: ScannedFile) -> ScannedFile:
+    """전송에 사용하는 필드만 복사한다. 정밀 수정 시각과 OS 권한은 로컬에 보관한다."""
+    return ScannedFile(
+        file_id=file["file_id"], rel_path=file["rel_path"], name=file["name"], ext=file["ext"],
+        size_bytes=file["size_bytes"], mtime=file["mtime"], selected=file["selected"],
+    )
+
+
 def build_llm_request(files: list[ScannedFile], output_root: str, excerpts: list[Excerpt]) -> LLMRequest:
     """기존 규약의 선택 메타데이터·상대 폴더·허용된 발췌만 구성한다.
 
@@ -226,18 +234,7 @@ def build_llm_request(files: list[ScannedFile], output_root: str, excerpts: list
             raise ValueError(f"선택 파일의 상대 경로 또는 파일명이 잘못되었습니다: {relative!r}")
 
         selected_ids.add(file_id)
-        # 권한이나 개인 경로 등 추가 필드는 요청에 복사하지 않는다.
-        selected.append(
-            ScannedFile(
-                file_id=file_id,
-                rel_path=relative,
-                name=file["name"],
-                ext=file["ext"],
-                size_bytes=file["size_bytes"],
-                mtime=file["mtime"],
-                selected=True,
-            )
-        )
+        selected.append(request_metadata(file))
 
     approved: list[Excerpt] = []
     excerpt_ids: set[str] = set()

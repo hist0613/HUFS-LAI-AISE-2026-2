@@ -159,9 +159,8 @@ class FileMonitor:
             if kind == "modified":
                 if key in self.pending:
                     self.pending[key].changed = now
-                elif key in self.completed and key not in self.invalidated:
-                    self.invalidated.add(key)
-                    self.notices.put(WatchNotice("invalidated", *key, message="감지 후 파일이 변경되어 다시 확인해야 합니다"))
+                elif key in self.completed:
+                    self.pending[key] = PendingFile(now, now)
                 continue  # 감시 시작 전 파일의 수정은 신규 파일로 분류하지 않는다.
             self.pending.setdefault(key, PendingFile(now, now))
         # 전체 디렉터리를 재탐색하지 않고 이벤트로 등록된 파일만 상태를 확인한다.
@@ -171,13 +170,19 @@ class FileMonitor:
             try:
                 inspected = scanner.inspect_event_file(root, str(path), recursive=self.recursive, exclude_dirs=self.exclude_dirs)
                 if inspected is None:
-                    del self.pending[key]
+                    if key in self.completed:
+                        self.discard(key)
+                    else:
+                        del self.pending[key]
                     continue
                 file, metadata = inspected
                 signature = fingerprint(metadata)
-                if signature == self.completed.get(key):
+                if signature == self.completed.get(key) and key not in self.invalidated:
                     del self.pending[key]
                     continue
+                if key in self.completed and key not in self.invalidated:
+                    self.invalidated.add(key)
+                    self.notices.put(WatchNotice("invalidated", *key, message="파일 변경 · 다시 안정화하는 중"))
                 if now - pending.started >= self.max_wait:
                     raise TimeoutError(pending.error or "파일이 제한 시간 안에 안정화되지 않았습니다")
                 if signature != pending.signature:

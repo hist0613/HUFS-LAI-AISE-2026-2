@@ -17,6 +17,7 @@ class ScannedFile(TypedDict):
     size_bytes: int
     mtime: str
     selected: bool
+    mtime_ns: NotRequired[int]
     permissions: NotRequired[WindowsFilePermissions]
 
 

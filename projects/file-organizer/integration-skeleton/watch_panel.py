@@ -140,6 +140,9 @@ class WatchWindow(tk.Toplevel):
                 self.stop_detail = notice.message
                 self.status.set(notice.message)
             elif notice.kind == "ready" and self.phase == "running":
+                previous = self.ready.get(key)
+                if previous is not None and previous.signature == notice.signature:
+                    continue
                 self.ready[key] = notice
                 values = (notice.source_root, notice.rel_path, "감지 완료 · 미전송")
                 if key in self.rows:
@@ -151,7 +154,9 @@ class WatchWindow(tk.Toplevel):
                     review = self.review_window.review
                     if not review.attempted and any((item.source_root, item.rel_path) == key for item in review.notices):
                         self.review_window.invalidate()
-                self.ready.pop(key, None)
+                previous = self.ready.pop(key, None)
+                if previous is not None:
+                    self.handled.discard((key, previous.signature))
                 if key in self.rows:
                     self.tree.item(self.rows[key], values=(*key, notice.message))
         self.sync_controls()
@@ -164,10 +169,12 @@ class WatchWindow(tk.Toplevel):
             self.review_window.invalidate()
 
     def open_review(self, *, automatic: bool = False) -> None:
-        if self.review_window is not None and self.review_window.winfo_exists():
-            if not automatic:
-                self.review_window.lift()
-            return
+        current = self.review_window
+        if current is not None and current.winfo_exists():
+            if current.busy or current.review.attempted or not current.review.cancelled.is_set():
+                if not automatic:
+                    current.lift()
+                return
         if self.phase != "running":
             self.status.set("감시 중인 신규 파일만 분류 검토할 수 있습니다.")
             return
@@ -187,8 +194,19 @@ class WatchWindow(tk.Toplevel):
         except ValueError as error:
             self.status.set(str(error))
             return
+        if current is not None and current.winfo_exists():
+            current.close()
         self.handled.update(((notice.source_root, notice.rel_path), notice.signature) for notice in batch)
-        self.review_window = ReviewWindow(self, review, on_results=self.on_results)
+
+        def set_review_status(message: str) -> None:
+            if self.closed or not self.tree.winfo_exists():
+                return
+            for notice in batch:
+                key = notice.source_root, notice.rel_path
+                if self.ready.get(key) is notice:
+                    self.tree.item(self.rows[key], values=(*key, message))
+
+        self.review_window = ReviewWindow(self, review, on_results=self.on_results, on_status=set_review_status)
 
     def shutdown(self) -> None:
         if not self.closed:

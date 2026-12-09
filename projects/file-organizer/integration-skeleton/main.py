@@ -29,20 +29,12 @@ def _restart_as_admin() -> bool:
 
 
 def _scan_boundary(value: str) -> date | datetime:
-    message = "현지 날짜 YYYY-MM-DD 또는 UTC 시각 YYYY-MM-DDTHH:MM:SSZ 형식을 사용해주세요."
-    parsed: date | datetime
+    from scanner import parse_scan_boundary
+
     try:
-        if value.endswith("Z"):
-            parsed = datetime.fromisoformat(value)
-            normalized = parsed.isoformat(timespec="seconds").removesuffix("+00:00") + "Z"
-        else:
-            parsed = date.fromisoformat(value)
-            normalized = parsed.isoformat()
+        return parse_scan_boundary(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError(message) from error
-    if normalized != value:
-        raise argparse.ArgumentTypeError(message)
-    return parsed
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def main() -> int:
@@ -120,8 +112,12 @@ def main() -> int:
                     return 0
                 acquired = session.acquire()
             if not acquired:
-                if not args.background:
-                    session.send("quit" if args.stop_background else "show")
+                command = "show"
+                if args.stop_background:
+                    command = "quit"
+                elif args.background:
+                    command = "background"
+                session.send(command)
                 print("기존 프로그램에 요청했습니다. 종료 중이면 정리가 끝날 때까지 기다리세요.")
                 return 0
             if args.stop_background:

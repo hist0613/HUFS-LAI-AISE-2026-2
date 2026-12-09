@@ -183,6 +183,47 @@ def test_gui_moves_only_the_reapproved_file_to_its_suggested_path_and_undoes_it(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows TxF integration")
+def test_gui_creates_only_approved_symlink_and_undoes_it_from_history(manual_review):
+    root, buttons, after, history, plan = manual_review
+    source, target = Path(plan["source_root"]), Path(plan["output_root"])
+    try:
+        safety.check_symlink_permission(str(target))
+    except OSError as error:
+        if error.winerror == 1314:
+            pytest.skip("Windows symlink privilege is unavailable (WinError 1314)")
+        raise
+
+    originals = {path: (path.stat().st_ino, path.read_bytes()) for path in source.iterdir()}
+    link = target / "sorted" / "second.txt"
+    with patch("gui.messagebox.askyesno", return_value=True), patch("gui.messagebox.showinfo") as notice:
+        action_button(root, "symlink").invoke()
+        after.selection_set("item:2")
+        buttons["선택 항목 승인"].invoke()
+        buttons["승인 항목 실행"].invoke()
+        assert not notice.called, notice.call_args
+        assert link.is_symlink() and link.resolve(strict=True) == source / "second.txt"
+        assert list(link.parent.iterdir()) == [link]
+        assert {path: (path.stat().st_ino, path.read_bytes()) for path in source.iterdir()} == originals
+
+        job, = gui.get_state()["jobs"]
+        committed, = journal.read_entries(job["journal_path"])
+        assert (committed["status"], committed["action"], committed["plan_id"]) == ("COMMITTED", "symlink", "2")
+        assert Path(committed["src_abs_path"]) == source / "second.txt"
+        assert Path(committed["dst_abs_path"]) == link
+
+        history.selection_set("job:0")
+        buttons["선택 이력 되돌리기"].invoke()
+        assert not notice.called, notice.call_args
+        assert not os.path.lexists(link) and not link.parent.exists()
+        assert {path: (path.stat().st_ino, path.read_bytes()) for path in source.iterdir()} == originals
+        assert gui.get_state()["jobs"][0]["status"] == "ROLLED_BACK"
+        entries = journal.read_entries(job["journal_path"])
+        assert [(e["status"], e["action"], e["plan_id"]) for e in entries] == [
+            ("COMMITTED", "symlink", "2"), ("ROLLED_BACK", "symlink", "2")
+        ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows TxF integration")
 @pytest.mark.parametrize("target_exists", [True, False])
 def test_execute_uses_a_new_journal_each_time_and_can_undo_from_the_history(manual_review, target_exists):
     root, buttons, _, history, plan = manual_review

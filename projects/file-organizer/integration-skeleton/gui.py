@@ -7,32 +7,44 @@ import os
 import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any
-from uuid import uuid4
 
-import content
+import classifier
 import executor
+import folder_config
 import journal
 import planner
 import safety
 import scanner
 import workflow
+from app_session import AppSession
+from background_ui import BackgroundUI
 from folder_preview import show_folder_preview
-from models import Action, ExecutionResult, Excerpt, JournalEntry, LLMRequest, Plan, ScannedFile
+from folder_settings import FolderSettings
+from manual_preview import ManualPreviewWindow, ManualSelection
+from models import Action, ExecutionResult, JournalEntry, LLMRequest, Plan
 from replay import read_replay_entries, replay_steps, show_replay
+from ui_tooltip import Tooltip
+from watch_panel import WatchWindow
 
 
 def _default_state() -> dict[str, Any]:
     """GUI 상태 초기값을 생성한다."""
     return {
         "files": [],
+        "scanned_source": "",
         "plan": None,
+        "revision": 0,
+        "plan_journal": "",
         "entries": [],
         "jobs": [],
         "execution_error": "",
         "max_depth": None,
         "exclude_dirs": (),
+        "modified_from": None,
+        "modified_to": None,
+        "extensions": (),
         "action": "symlink",
         "allow_excerpts": False,
         "allowed_excerpt_ids": None,
@@ -100,22 +112,27 @@ def configure_options(
     _STATE["endpoint"] = endpoint
     _STATE["model"] = model
 
-import folder_config
-from folder_settings import FolderSettings
-from watch_panel import WatchWindow
-from app_session import AppSession
-from background_ui import BackgroundUI
-from ui_tooltip import Tooltip
+
+def _discard_plan() -> None:
+    _STATE["revision"] += 1
+    _STATE["plan"] = None
+    _STATE["plan_journal"] = ""
+    _STATE["execution_error"] = ""
 
 
 def on_scan(source_root: str) -> None:
     """절대 원본 경로 -> 파일 체크 목록 갱신 및 기존 계획 폐기."""
+    _discard_plan()
+    _STATE["files"] = []
+    _STATE["scanned_source"] = ""
     if not source_root.strip():
         raise ValueError("원본 폴더 경로를 입력하세요.")
     resolved = str(Path(source_root).resolve())
-    scanned = scanner.scan_files(resolved, max_depth=_STATE["max_depth"], exclude_dirs=_STATE["exclude_dirs"])
+    filters = {key: _STATE[key] for key in ("modified_from", "modified_to", "extensions") if _STATE[key]}
+    scanned = scanner.scan_files(resolved, max_depth=_STATE["max_depth"], exclude_dirs=_STATE["exclude_dirs"], **filters)
     _STATE["files"] = [copy.deepcopy(file) for file in scanned]
-    _STATE["plan"] = None
+    _STATE["scanned_source"] = resolved
+    _STATE["last_notice"] = f"파일 {len(scanned)}개를 찾았습니다. 정리할 파일을 선택하세요."
 
 
 def toggle_file_selection(file_id: str) -> bool:
@@ -123,7 +140,7 @@ def toggle_file_selection(file_id: str) -> bool:
     for file in _STATE["files"]:
         if file["file_id"] == file_id:
             file["selected"] = not file["selected"]
-            _STATE["plan"] = None
+            _discard_plan()
             return bool(file["selected"])
     raise ValueError(f"찾을 수 없는 file_id입니다: {file_id}")
 
@@ -141,7 +158,7 @@ def toggle_folder_selection(folder_rel_path: str) -> bool:
     next_state = not all(file["selected"] for file in targets)
     for file in targets:
         file["selected"] = next_state
-    _STATE["plan"] = None
+    _discard_plan()
     return next_state
 
 
@@ -149,7 +166,7 @@ def select_all_files(selected: bool) -> int:
     """모든 파일의 선택 상태를 일괄 변경하고 기존 계획을 폐기한다."""
     for file in _STATE["files"]:
         file["selected"] = selected
-    _STATE["plan"] = None
+    _discard_plan()
     return len(_STATE["files"]) if selected else 0
 
 
@@ -180,47 +197,42 @@ def select_files_by_filter(*, since_mtime: str = "", query: str = "") -> int:
         file["selected"] = matched
         if matched:
             count += 1
-    _STATE["plan"] = None
+    _discard_plan()
     return count
 
 
-def on_preview(source_root: str, output_root: str) -> None:
-    """두 절대 루트 -> 미승인 계획 생성 및 상태 저장."""
+def _manual_selection(source_root: str, output_root: str) -> ManualSelection:
     if not source_root.strip() or not output_root.strip():
         raise ValueError("원본 폴더와 결과 폴더 경로를 모두 입력하세요.")
-    files: list[ScannedFile] = _STATE["files"]
-    selected = [file for file in files if file["selected"]]
-    if not selected:
+    src = Path(source_root).resolve()
+    if _STATE["scanned_source"] and src != Path(_STATE["scanned_source"]):
+        raise ValueError("원본 폴더가 변경되었습니다. 파일을 다시 탐색하세요.")
+    if not any(file["selected"] for file in _STATE["files"]):
         raise ValueError("정리할 파일을 하나 이상 선택하세요.")
+    return ManualSelection(str(src), str(Path(output_root).resolve()), copy.deepcopy(_STATE["files"]),
+                           _STATE["action"], _STATE["allow_excerpts"],
+                           copy.deepcopy(_STATE["allowed_excerpt_ids"]), _STATE["max_chars"])
 
-    src = str(Path(source_root).resolve())
-    dst = str(Path(output_root).resolve())
-    safety.validate_roots(src, dst)
 
-    excerpts: list[Excerpt] = []
-    if _STATE["allow_excerpts"]:
-        allowed_ids = _STATE["allowed_excerpt_ids"] or [file["file_id"] for file in selected]
-        excerpts = content.extract_excerpts(
-            src, files, allowed_ids=allowed_ids, max_chars=_STATE["max_chars"]
-        )
-    request = content.build_llm_request(files, dst, excerpts)
-    llm_cb = _STATE["llm_confirm_callback"]
-    if llm_cb is None or not llm_cb(request):
-        _STATE["plan"] = None
-        return
+def _accept_preview(plan: Plan) -> None:
+    _STATE["plan"] = plan
+    _STATE["execution_error"] = execution_error(plan)
+    pending = len(plan["files"]) - len(plan["items"])
+    _STATE["last_notice"] = f"분류 제안 {len(plan['items'])}개 · 보류 {pending}개"
+    if _STATE["execution_error"]:
+        _STATE["last_notice"] += " · 실행 불가: " + _STATE["execution_error"]
+    elif plan["items"]:
+        _STATE["last_notice"] += " · 실행할 항목을 승인하세요."
 
-    _STATE["plan"] = workflow.create_plan(
-        src,
-        dst,
-        files,
-        action=_STATE["action"],
-        request=request,
-        endpoint=_STATE["endpoint"],
-        model=_STATE["model"],
-    )
-    _STATE["execution_error"] = execution_error(_STATE["plan"])
-    _STATE["last_notice"] = ("분류 완료 · 실행 불가: " + _STATE["execution_error"]
-                             if _STATE["execution_error"] else "분류 완료. 실행할 항목을 승인하세요.")
+
+def on_preview(source_root: str, output_root: str) -> None:
+    """동기 호출자용 미리보기. Tk 창은 같은 작업을 백그라운드에서 진행한다."""
+    _discard_plan()
+    selection = _manual_selection(source_root, output_root)
+    request = selection.prepare()
+    confirm = _STATE["llm_confirm_callback"]
+    if confirm is not None and confirm(request):
+        _accept_preview(selection.classify(request, _STATE["endpoint"], _STATE["model"]))
 
 
 def execution_error(plan: Plan) -> str:
@@ -257,14 +269,60 @@ def _select_execution_action(action: Action) -> None:
     else:
         _STATE["last_notice"] = "실행 방식을 변경했습니다. 계획을 미리보려면 파일을 선택하세요."
     _STATE["action"] = action
+    _STATE["revision"] += 1
+
+
+def _sync_moved_files(entries: list[JournalEntry]) -> str:
+    """커밋·원복이 현재 탐색한 폴더에 미친 변화만 반영한다."""
+    if not _STATE["scanned_source"]:
+        return ""
+    root = Path(_STATE["scanned_source"])
+    removed: set[Path] = set()
+    added = False
+    for entry in entries:
+        if entry["action"] != "move" or entry["status"] not in ("COMMITTED", "ROLLED_BACK"):
+            continue
+        old, new = Path(entry["src_abs_path"]), Path(entry["dst_abs_path"])
+        if entry["status"] == "ROLLED_BACK":
+            old, new = new, old
+        removed.add(old)
+        if new.is_relative_to(root):
+            added = True
+    files = _STATE["files"]
+    if added:
+        selected = {file["rel_path"] for file in files if file["selected"]}
+        try:
+            on_scan(str(root))
+        except (ValueError, OSError) as error:
+            return f"원본 목록을 다시 탐색하세요 ({error})."
+        for file in _STATE["files"]:
+            file["selected"] = file["rel_path"] in selected
+        return "파일 이동 결과를 반영해 원본 목록을 갱신했습니다."
+    remaining = [file for file in files if root / file["rel_path"] not in removed]
+    if len(remaining) != len(files):
+        _discard_plan()
+        _STATE["files"] = remaining
+        return "이동한 파일을 원본 목록에서 제외했습니다."
+    return ""
 
 
 def record_execution_results(results: list[ExecutionResult]) -> None:
     """자동 검토 창이 닫혀도 이번 세션의 Target별 기록 경로를 유지한다."""
-    jobs = {job["journal_path"]: job for job in _STATE["jobs"]}
+    jobs = {Path(job["journal_path"]): job for job in _STATE["jobs"]}
+    changed_entries = []
     for result in results:
-        jobs[result["journal_path"]] = copy.deepcopy(result)
+        path = Path(result["journal_path"])
+        previous = jobs.get(path)
+        if previous is not None and previous["status"] == "ROLLED_BACK":
+            continue
+        if previous is None or previous["status"] != result["status"]:
+            changed_entries.extend(e for e in result["entries"] if e["status"] == result["status"])
+        jobs[path] = copy.deepcopy(result)
     _STATE["jobs"] = list(jobs.values())
+    if changed_entries:
+        notice = _sync_moved_files(changed_entries)
+        if notice:
+            _STATE["last_notice"] = notice
 
 
 def toggle_item_approval(plan_id: str) -> bool:
@@ -308,11 +366,20 @@ def save_current_plan(path: str) -> None:
 def load_saved_plan(path: str) -> Plan:
     """저장된 계획을 불러온 뒤 workflow.prepare_review로 재검증하고 미승인 상태로 반영한다."""
     loaded = planner.load_plan(str(Path(path).resolve()))
+    return _open_plan_for_review(loaded)
+
+
+def _open_plan_for_review(loaded: Plan, journal_path: str = "") -> Plan:
     prepared = workflow.prepare_review(loaded)
-    for item in prepared["items"]:
-        item["approved"] = False
+    error = execution_error(prepared)
+    _discard_plan()
     _STATE["plan"] = prepared
-    _STATE["execution_error"] = execution_error(prepared)
+    _STATE["files"] = copy.deepcopy(prepared["files"])
+    _STATE["scanned_source"] = prepared["source_root"]
+    _STATE["execution_error"] = error
+    _STATE["plan_journal"] = journal_path
+    if prepared["items"]:
+        _STATE["action"] = prepared["items"][0]["action"]
     return prepared
 
 
@@ -347,10 +414,12 @@ def on_execute(*, new_journal: bool = False) -> None:
             return
         move_confirmed = True
 
-    if new_journal:
-        output = Path(plan["output_root"]).resolve()
-        directory = next((path for path in (output, *output.parents) if path.is_dir()), output)
-        journal_path = str(directory / f"japa-{uuid4().hex}.jsonl")
+    if _STATE["plan"] is not plan:
+        raise ValueError("확인 중 계획이 변경되었습니다. 다시 검토하세요.")
+    if _STATE["plan_journal"]:
+        journal_path = _STATE["plan_journal"]
+    elif new_journal:
+        journal_path = executor.default_journal_path(plan["output_root"])
     else:
         journal_path = _require_journal_path()
     try:
@@ -367,7 +436,7 @@ def on_execute(*, new_journal: bool = False) -> None:
             status="COMMITTED", entries=entries, message="",
         )])
     _STATE["entries"] = entries
-    _STATE["plan"] = None
+    _discard_plan()
     _STATE["last_notice"] = f"실행 완료: {len(entries)}건"
 
 
@@ -397,15 +466,18 @@ def resume_interrupted_job(plan_path: str, journal_path: str) -> list[JournalEnt
     """커밋된 작업은 조회만 하고, 기록 없는 작업은 미승인 계획으로 다시 연다."""
     loaded = planner.load_plan(str(Path(plan_path).resolve()))
     resolved_journal = _require_journal_path(journal_path)
-    _STATE["journal_path"] = resolved_journal
     if not os.path.lexists(resolved_journal):
-        _STATE["plan"] = workflow.prepare_review(loaded)
-        _STATE["execution_error"] = execution_error(_STATE["plan"])
+        prepared = _open_plan_for_review(loaded, resolved_journal)
+        _STATE["journal_path"] = resolved_journal
         _STATE["last_notice"] = "커밋 기록이 없습니다. 계획을 다시 검토하고 항목을 승인한 뒤 실행하세요."
+        if prepared["items"] != loaded["items"]:
+            _STATE["last_notice"] += " 목적지가 변경되었습니다. 완료 확인에 사용할 최종 계획을 새로 저장하세요."
         return []
     # 불러온 계획은 미승인이다. 기존 기록과 비교만 하며 파일을 다시 이동하지 않는다.
     executor.resume_job(loaded, resolved_journal)
     entries = journal.read_entries(resolved_journal)
+    _discard_plan()
+    _STATE["journal_path"] = resolved_journal
     _STATE["entries"] = entries
     _STATE["last_notice"] = f"이미 완료된 작업 {len(entries)}건을 확인했습니다. 중복 실행하지 않습니다."
     return entries
@@ -416,13 +488,69 @@ def on_rollback() -> None:
     journal_path = _require_journal_path()
     entries = executor.rollback_job(journal_path)
     _STATE["entries"] = entries
-    for job in _STATE["jobs"]:
-        if job["journal_path"] == journal_path:
-            job.update(status="ROLLED_BACK", entries=job["entries"] + entries, message="")
     if any(entry["status"] == "CONFLICT" for entry in entries):
         _STATE["last_notice"] = "원복 중 외부 변경(CONFLICT) 항목이 발견되어 보존했습니다."
     else:
-        _STATE["last_notice"] = f"되돌리기 완료: {len(entries)}건"
+        for job in _STATE["jobs"]:
+            if Path(job["journal_path"]) == Path(journal_path) and job["status"] == "COMMITTED":
+                job.update(status="ROLLED_BACK", entries=job["entries"] + entries, message="")
+        list_notice = _sync_moved_files(entries)
+        notice = f"되돌리기 완료: {len(entries)}건" if entries else "이미 되돌린 작업입니다."
+        _STATE["last_notice"] = f"{notice} · {list_notice}" if list_notice else notice
+
+
+class _ScanOptions(simpledialog.Dialog):
+    """수동 탐색에 사용할 날짜·확장자·폴더 범위를 편집한다."""
+
+    def body(self, parent):
+        self.fields = {}
+        for row, (key, label) in enumerate((
+            ("modified_from", "수정일 시작 (포함)"),
+            ("modified_to", "수정일 종료 (포함)"),
+            ("extensions", "확장자 (쉼표 구분)"),
+            ("max_depth", "최대 깊이 (루트 파일은 0)"),
+            ("exclude_dirs", "제외 폴더 (상대 경로, 쉼표 구분)"),
+        )):
+            value = _STATE.get(key)
+            if key in ("modified_from", "modified_to") and value is not None:
+                value = value.isoformat().replace("+00:00", "Z")
+            elif key in ("extensions", "exclude_dirs"):
+                value = ", ".join(value or ())
+            field = ttk.Entry(parent, width=36)
+            if value is not None:
+                field.insert(0, str(value))
+            self.fields[key] = field
+            ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=4, pady=3)
+            field.grid(row=row, column=1, sticky="ew", padx=4, pady=3)
+        ttk.Label(parent, text="빈 값은 제한 없이 탐색합니다. 수정일은 현지 날짜 YYYY-MM-DD 또는\n"
+                              "UTC 시각 YYYY-MM-DDTHH:MM:SSZ로 입력하세요.").grid(
+            row=len(self.fields), columnspan=2, sticky="w", padx=4, pady=5)
+        return self.fields["modified_from"]
+
+    def validate(self):
+        values = {key: entry.get().strip() for key, entry in self.fields.items()}
+        try:
+            depth = int(values["max_depth"]) if values["max_depth"] else None
+            if depth is not None and depth < 0:
+                raise ValueError("최대 깊이는 0 이상의 정수로 입력하세요.")
+            self.result = {"max_depth": depth}
+            for key in ("modified_from", "modified_to"):
+                self.result[key] = scanner.parse_scan_boundary(values[key]) if values[key] else None
+            for key in ("extensions", "exclude_dirs"):
+                self.result[key] = tuple(part.strip() for part in values[key].split(",") if part.strip())
+        except ValueError as error:
+            self.result = None
+            messagebox.showinfo("탐색 조건", str(error), parent=self)
+            return False
+        return True
+
+    def buttonbox(self):
+        controls = ttk.Frame(self)
+        controls.pack(pady=6)
+        ttk.Button(controls, text="적용", command=self.ok).pack(side="left", padx=4)
+        ttk.Button(controls, text="취소", command=self.cancel).pack(side="left", padx=4)
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
 
 
 def _connect_live_gui(
@@ -442,12 +570,11 @@ def _connect_live_gui(
     """실제 GUI 위젯에 상태 갱신, 폴더 트리 선택, 드래그앤드랍 이벤트를 연결한다."""
     configure_options(
         confirm_callback=lambda msg: messagebox.askyesno("확인", msg, parent=root),
-        llm_confirm_callback=lambda req: messagebox.askyesno(
-            "LLM 전송 확인",
-            f"선택 파일 {len(req['files'])}건, 본문 {len(req['excerpts'])}건을 LLM에 전송할까요?",
-            parent=root,
-        ),
+        endpoint=os.environ.get("JAPA_LLM_ENDPOINT", classifier.DEFAULT_LLM_ENDPOINT),
+        model=os.environ.get("JAPA_LLM_MODEL", classifier.DEFAULT_LLM_MODEL),
     )
+    preview_window: ManualPreviewWindow | None = None
+    syncing_roots = False
     drag_start: tuple[str, int, int] | None = None
     action_var = tk.StringVar(root, value=_current_action())
 
@@ -456,12 +583,18 @@ def _connect_live_gui(
             tree.delete(row)
 
     def refresh(*, keep_after_selection: bool = False) -> None:
+        if preview_window is not None and preview_window.winfo_exists() and not preview_window.is_current():
+            preview_window.destroy()
         action_var.set(_current_action())
         selected_history = history.selection()
         selected_after = after.selection() if keep_after_selection else ()
         focused_after = after.focus() if keep_after_selection else ""
         for tree in (files_view, before, after, history):
             clear(tree)
+        folder_selections: dict[str, set[bool]] = {}
+        for file in _STATE["files"]:
+            for parent in Path(file["rel_path"]).parents:
+                folder_selections.setdefault(parent.as_posix(), set()).add(file["selected"])
         dir_nodes: dict[str, str] = {"": ""}
         for file in _STATE["files"]:
             parts = file["rel_path"].split("/")
@@ -469,21 +602,24 @@ def _connect_live_gui(
             for depth in range(1, len(parts)):
                 folder_rel = "/".join(parts[:depth])
                 if folder_rel not in dir_nodes:
-                    sub = [f for f in _STATE["files"] if f["rel_path"].startswith(folder_rel + "/")]
-                    mark = "☑" if sub and all(f["selected"] for f in sub) else ("◐" if any(f["selected"] for f in sub) else "☐")
+                    selections = folder_selections[folder_rel]
+                    mark = "☑" if selections == {True} else "☐" if selections == {False} else "◐"
                     dir_nodes[folder_rel] = files_view.insert(
-                        parent_iid, "end", iid=f"dir:{folder_rel}", values=(mark, parts[depth - 1]), open=True
+                        parent_iid, "end", iid=f"dir:{folder_rel}", text=parts[depth - 1], values=(mark,), open=True
                     )
                 parent_iid = dir_nodes[folder_rel]
             files_view.insert(
-                parent_iid, "end", iid=f"file:{file['file_id']}", values=("☑" if file["selected"] else "☐", parts[-1])
+                parent_iid, "end", iid=f"file:{file['file_id']}", text=parts[-1], values=("☑" if file["selected"] else "☐",)
             )
         plan: Plan | None = _STATE["plan"]
         if plan is not None:
             files_map = {f["file_id"]: f["rel_path"] for f in plan["files"]}
+            assigned_ids = {item["file_id"] for item in plan["items"]}
+            for fid, relative in files_map.items():
+                before.insert("", "end", iid=f"source:{fid}", text=relative,
+                              values=("제안 있음" if fid in assigned_ids else "분류 보류",))
             after_dirs: dict[str, str] = {"": ""}
             for item in plan["items"]:
-                before.insert("", "end", text=files_map.get(item["file_id"], item["file_id"]))
                 parts = item["target_rel_path"].split("/")
                 parent_iid = ""
                 for depth in range(1, len(parts)):
@@ -494,7 +630,8 @@ def _connect_live_gui(
                         )
                     parent_iid = after_dirs[folder_rel]
                 mark = "☑ " if item["approved"] else "☐ "
-                after.insert(parent_iid, "end", iid=f"item:{item['plan_id']}", text=mark + parts[-1])
+                after.insert(parent_iid, "end", iid=f"item:{item['plan_id']}", text=mark + parts[-1],
+                             values=(files_map[item["file_id"]], item["reason"]))
         if selected_after:
             after.selection_set(tuple(row for row in selected_after if after.exists(row)))
         if focused_after and after.exists(focused_after):
@@ -506,8 +643,11 @@ def _connect_live_gui(
             history.insert("", "end", values=(entry["status"], f"{entry['file_id']} {entry['message']}"))
         if selected_history and history.exists(selected_history[0]):
             history.selection_set(selected_history[0])
-        for text in ("선택 항목 승인", "선택 항목 제외"):
+        for text in ("선택 항목 승인", "선택 항목 제외", "선택 목적지 수정"):
             buttons[text].configure(state="normal" if plan and plan["items"] else "disabled")
+        buttons["계획 저장"].configure(state="normal" if plan else "disabled")
+        for text in ("전체 선택", "전체 해제"):
+            buttons[text].configure(state="normal" if _STATE["files"] else "disabled")
         buttons["승인 항목 실행"].configure(state="normal" if plan and
             any(item["approved"] for item in plan["items"]) and not _STATE["execution_error"] else "disabled")
         if _STATE["last_notice"]:
@@ -596,18 +736,125 @@ def _connect_live_gui(
     def undo_history() -> None:
         if choose_history() and messagebox.askyesno("작업 되돌리기", "선택한 기록의 작업을 되돌릴까요?", parent=root):
             on_rollback()
+            root.event_generate("<<ExecutionResults>>", when="tail")
             refresh()
 
     def reopen_plan() -> None:
+        nonlocal syncing_roots
         plan_path = filedialog.askopenfilename(parent=root, title="재검토할 저장 계획", filetypes=[("계획", "*.json")])
         if not plan_path:
             return
-        log_path = filedialog.asksaveasfilename(parent=root, title="기존 실행 기록 또는 새 기록 경로", defaultextension=".jsonl")
+        log_path = filedialog.asksaveasfilename(parent=root, title="기존 실행 기록 또는 새 기록 경로",
+                                                defaultextension=".jsonl", confirmoverwrite=False)
         if log_path:
             resume_interrupted_job(plan_path, log_path)
+            plan = _STATE["plan"]
+            if plan is not None:
+                syncing_roots = True
+                try:
+                    source.set(plan["source_root"])
+                    output.set(plan["output_root"])
+                finally:
+                    syncing_roots = False
             refresh()
 
-    ttk.Button(root, text="저장 계획 재검토 / 완료 확인", command=lambda: invoke(reopen_plan)).pack(anchor="e", padx=10)
+    def roots_changed(*, source_changed: bool) -> None:
+        if syncing_roots:
+            return
+        _discard_plan()
+        if source_changed:
+            _STATE["files"] = []
+            _STATE["scanned_source"] = ""
+            _STATE["last_notice"] = "원본 폴더가 변경되었습니다. 파일을 다시 탐색하세요."
+        else:
+            _STATE["last_notice"] = "Target이 변경되었습니다. 계획을 다시 미리보세요."
+        refresh()
+
+    def scan() -> None:
+        try:
+            on_scan(source.get())
+        finally:
+            refresh()
+
+    def start_preview() -> None:
+        nonlocal preview_window
+        if preview_window is not None and preview_window.winfo_exists():
+            if preview_window.is_current():
+                preview_window.lift()
+                return
+            preview_window.destroy()
+        selection = _manual_selection(source.get(), output.get())
+        _discard_plan()
+        revision = _STATE["revision"]
+        _STATE["last_notice"] = "전송 확인 창에서 LLM 서버와 모델을 선택하세요."
+        refresh()
+
+        def accept(plan: Plan) -> None:
+            _accept_preview(plan)
+            refresh()
+
+        preview_window = ManualPreviewWindow(
+            root, selection, _STATE["endpoint"], _STATE["model"],
+            is_current=lambda: _STATE["revision"] == revision,
+            on_settings=lambda endpoint, model: _STATE.update(endpoint=endpoint, model=model),
+            on_plan=accept,
+        )
+
+    source.trace_add("write", lambda *_: roots_changed(source_changed=True))
+    output.trace_add("write", lambda *_: roots_changed(source_changed=False))
+
+    def edit_destination() -> None:
+        plan = _STATE["plan"]
+        selected = [row[5:] for row in after.selection() if row.startswith("item:")]
+        if not plan or len(selected) != 1:
+            raise ValueError("정리 후 목록에서 목적지를 바꿀 파일 한 개를 선택하세요.")
+        item = next(item for item in plan["items"] if item["plan_id"] == selected[0])
+        relative = simpledialog.askstring("선택 목적지 수정", "Target 기준 상대 경로와 파일 이름",
+                                          initialvalue=item["target_rel_path"], parent=root)
+        if relative is not None and relative != item["target_rel_path"]:
+            edit_item_target(item["plan_id"], relative)
+            _STATE["last_notice"] = "목적지를 변경했습니다. 변경된 경로를 확인하고 다시 승인하세요."
+            refresh(keep_after_selection=True)
+
+    def save_plan() -> None:
+        path = filedialog.asksaveasfilename(parent=root, title="새 계획 파일 저장", defaultextension=".json",
+                                            filetypes=[("계획", "*.json")])
+        if path:
+            save_current_plan(path)
+            _STATE["last_notice"] = f"계획 저장 완료 · {path}"
+            refresh(keep_after_selection=True)
+
+    def change_filters() -> None:
+        settings = _ScanOptions(root, title="탐색 조건").result
+        if settings is not None and any(_STATE.get(key) != value for key, value in settings.items()):
+            _STATE.update(settings)
+            _STATE["files"] = []
+            _STATE["scanned_source"] = ""
+            _discard_plan()
+            _STATE["last_notice"] = "탐색 조건을 변경했습니다. 파일 탐색을 눌러 다시 선택하세요."
+            refresh()
+
+    def set_all_files(selected: bool) -> None:
+        count = select_all_files(selected)
+        _STATE["last_notice"] = f"탐색된 파일 {len(_STATE['files'])}개 중 {count}개를 선택했습니다."
+        refresh()
+
+    def show_selected_source(event: tk.Event) -> None:
+        plan = _STATE["plan"]
+        if plan:
+            selected = set(after.selection())
+            rows = [f"source:{item['file_id']}" for item in plan["items"] if f"item:{item['plan_id']}" in selected]
+            before.selection_set(rows)
+            if rows:
+                before.see(rows[0])
+
+    after.bind("<<TreeviewSelect>>", show_selected_source)
+    for text, callback in (
+        ("전체 선택", lambda: set_all_files(True)), ("전체 해제", lambda: set_all_files(False)),
+        ("탐색 조건", change_filters), ("선택 목적지 수정", edit_destination),
+        ("계획 저장", save_plan), ("저장 계획 재검토 / 완료 확인", reopen_plan),
+    ):
+        buttons[text].configure(command=lambda fn=callback: invoke(fn))
     root.bind("<<ExecutionResults>>", lambda event: refresh(keep_after_selection=True), add="+")
 
     files_view.bind("<Double-1>", on_files_double_click)
@@ -615,8 +862,8 @@ def _connect_live_gui(
     after.bind("<ButtonPress-1>", on_drag_start)
     after.bind("<ButtonRelease-1>", on_drag_drop)
     for text, callback in (
-        ("파일 탐색", lambda: (on_scan(source.get()), refresh())),
-        ("계획 미리보기", lambda: (on_preview(source.get(), output.get()), refresh())),
+        ("파일 탐색", scan),
+        ("계획 미리보기", start_preview),
         ("선택 항목 승인", lambda: set_selected_approval(True)),
         ("선택 항목 제외", lambda: set_selected_approval(False)),
         ("승인 항목 실행", lambda: (on_execute(new_journal=True), refresh())),
@@ -626,7 +873,7 @@ def _connect_live_gui(
         buttons[text].configure(command=lambda fn=callback: invoke(fn), state="normal")
     refresh()
     if auto_scan and source.get().strip():
-        root.after(0, lambda: invoke(lambda: (on_scan(source.get()), refresh())))
+        root.after(0, lambda: invoke(scan))
 
 
 def launch(
@@ -721,6 +968,19 @@ def launch(
             record_execution_results(results)
             root.event_generate("<<ExecutionResults>>", when="tail")
 
+        def sync_review_history(_event: tk.Event) -> None:
+            if watch_window is not None and watch_window.winfo_exists():
+                review_window = watch_window.review_window
+                if review_window is not None and review_window.winfo_exists():
+                    review_window.sync_results(_STATE["jobs"])
+
+        root.bind("<<ExecutionResults>>", sync_review_history, add="+")
+
+        def start_background_watch() -> None:
+            if not configured_sources or not configured_targets:
+                raise ValueError("기본 Source와 Target을 먼저 저장하세요.")
+            ensure_watch().start()
+
         def toggle_watch() -> None:
             watch = ensure_watch()
             if watching.get():
@@ -746,15 +1006,14 @@ def launch(
         Tooltip(detected_button, "새 파일이 들어왔을 때 뜬 검토 창을 닫았다면, 여기에서 다시 열 수 있습니다. 목록에서 파일을 선택하고 ‘선택 파일 다시 검토’를 누르세요. 다시 검토하기는 감시 중에만 가능하며, 감시를 재시작하면 목록이 초기화됩니다.")
         ttk.Label(automatic, textvariable=summary).pack(anchor="w")
         ttk.Label(automatic, textvariable=watch_status, wraplength=950).pack(anchor="w", pady=3)
-        background_ui = BackgroundUI(root, session, lambda: watch_window, controls_parent=automatic)
+        background_ui = BackgroundUI(root, session, lambda: watch_window, controls_parent=automatic,
+                                     start_background=start_background_watch)
 
         def initialize() -> None:
             try:
                 restore_folders()
                 if background:
-                    if not configured_sources or not configured_targets:
-                        raise ValueError("기본 Source와 Target을 먼저 저장하세요.")
-                    ensure_watch().start()
+                    start_background_watch()
             except (ValueError, OSError, RuntimeError) as error:
                 background_ui.show()
                 if background:
@@ -764,7 +1023,7 @@ def launch(
 
         root.after_idle(initialize)
 
-    ttk.Separator(root, orient="horizontal").pack(fill="x", padx=10, pady=8)
+    ttk.Separator(root, orient="horizontal").pack(fill="x", padx=10, pady=3)
     manual = ttk.Frame(root, name="manual")
     manual.pack(fill="both", expand=True, padx=10)
     manual_title = ttk.Label(manual, text="manual · 분류할 폴더 수동 선택", font=("", 11, "bold"))
@@ -773,7 +1032,7 @@ def launch(
         Tooltip(manual_title, "이번에 직접 분류할 폴더를 선택합니다. default 설정과 별개이며 자동 감시하지 않습니다.")
     for label, variable in (("분류할 폴더 (Source)", source), ("정리할 위치 (Target)", output)):
         row = ttk.Frame(manual)
-        row.pack(fill="x", pady=4)
+        row.pack(fill="x", pady=2)
         ttk.Label(row, text=label, width=24).pack(side="left")
         ttk.Entry(row, textvariable=variable, state="readonly" if demo else "normal").pack(
             side="left", fill="x", expand=True
@@ -795,22 +1054,11 @@ def launch(
     toolbar = ttk.Frame(manual)
     toolbar.pack(fill="x", padx=10)
     buttons = {}
-    for text, callback in (
-        ("파일 탐색", lambda: on_scan(source.get())),
-        ("계획 미리보기", lambda: on_preview(source.get(), output.get())),
-        ("승인 항목 실행", on_execute),
-        ("실행 이력", on_history),
-        ("선택 이력 되돌리기", on_rollback),
-    ):
-        buttons[text] = ttk.Button(toolbar, text=text, command=lambda fn=callback: invoke(fn),
-                                   state="normal" if demo else "disabled")
-        buttons[text].pack(side="left")
-        Tooltip(
-            buttons[text],
-            "MOCK 데모: 실제 파일을 변경하지 않습니다."
-            if demo
-            else "파일 탐색 → 계획 미리보기 → 항목 승인 → 실행 순서로 진행합니다.",
-        )
+    actions = (("파일 탐색", "계획 미리보기", "승인 항목 실행", "실행 이력", "선택 이력 되돌리기") if demo
+               else ("탐색 조건", "파일 탐색", "전체 선택", "전체 해제", "계획 미리보기", "계획 저장", "승인 항목 실행"))
+    for text in actions:
+        buttons[text] = ttk.Button(toolbar, text=text)
+        buttons[text].pack(side="left", padx=(0, 3))
 
     if demo:
         Tooltip(
@@ -826,35 +1074,59 @@ def launch(
             else "폴더 선택 → 파일 탐색 → 계획 미리보기 → 승인/드래그앤드랍 수정 → 실행"
         ),
     )
-    ttk.Label(manual, textvariable=status_var).pack(pady=8)
-    files = ttk.Treeview(manual, columns=("selected", "file"), show="headings", height=5)
-    files.heading("selected", text="선택")
-    files.heading("file", text="탐색된 파일")
+    ttk.Label(manual, textvariable=status_var, wraplength=960).pack(pady=3)
+    if demo:
+        files = ttk.Treeview(manual, columns=("selected", "file"), show="headings", height=4)
+        files.heading("selected", text="선택")
+        files.heading("file", text="탐색된 파일")
+    else:
+        files = ttk.Treeview(manual, columns=("selected",), show="tree headings", height=4)
+        files.heading("#0", text="탐색된 폴더 / 파일")
+        files.heading("selected", text="선택 (행 더블클릭)")
+        files.column("selected", width=155, stretch=False, anchor="center")
     files.pack(fill="x", padx=10)
     comparison = ttk.Frame(manual)
-    comparison.pack(fill="both", expand=True, padx=10, pady=8)
+    comparison.pack(fill="both", expand=True, padx=10, pady=3)
     comparison_trees = []
     for title in ("정리 전", "정리 후"):
         panel = ttk.LabelFrame(comparison, text=title)
         panel.pack(side="left", fill="both", expand=True)
-        tree = ttk.Treeview(panel)
+        if demo:
+            tree = ttk.Treeview(panel, height=5)
+        elif title == "정리 전":
+            tree = ttk.Treeview(panel, columns=("state",), height=5)
+            tree.heading("#0", text="원본 경로")
+            tree.column("#0", width=140)
+            tree.heading("state", text="분류 상태")
+            tree.column("state", width=75, stretch=False)
+        else:
+            tree = ttk.Treeview(panel, columns=("source", "reason"), height=5)
+            for key, label, width in (("#0", "목적지", 160), ("source", "원본 경로", 140), ("reason", "분류 이유", 155)):
+                tree.heading(key, text=label)
+                tree.column(key, width=width)
         tree.pack(fill="both", expand=True)
         comparison_trees.append(tree)
         if title == "정리 후" and not demo:
             review_controls = ttk.Frame(panel)
-            review_controls.pack(fill="x")
-            for text in ("선택 항목 승인", "선택 항목 제외"):
+            review_controls.pack(side="bottom", fill="x", before=tree)
+            for text in ("선택 항목 승인", "선택 항목 제외", "선택 목적지 수정"):
                 buttons[text] = ttk.Button(review_controls, text=text)
                 buttons[text].pack(side="left", padx=4, pady=4)
-                Tooltip(buttons[text], "Ctrl 또는 Shift를 누른 채 클릭하면 여러 파일 행을 선택할 수 있습니다.")
-    history = ttk.Treeview(manual, columns=("status", "message"), show="headings", height=4)
+                if text != "선택 목적지 수정":
+                    Tooltip(buttons[text], "Ctrl 또는 Shift를 누른 채 클릭하면 여러 파일 행을 선택할 수 있습니다.")
+    history = ttk.Treeview(manual, columns=("status", "message"), show="headings", height=3)
     history.heading("status", text="실행 상태")
     history.heading("message", text="기록 / 충돌 안내")
-    history.pack(fill="x", padx=10, pady=8)
     if not demo:
-        ttk.Button(root, text="이력 리플레이", command=lambda: invoke(lambda: on_replay(root))).pack(
-            anchor="e", padx=10, pady=(0, 8)
-        )
+        footer = ttk.Frame(manual)
+        footer.pack(side="bottom", before=comparison, fill="x", padx=10, pady=(0, 3))
+        for text in ("실행 이력", "선택 이력 되돌리기"):
+            buttons[text] = ttk.Button(footer, text=text)
+            buttons[text].pack(side="left", padx=(0, 3))
+        buttons["저장 계획 재검토 / 완료 확인"] = ttk.Button(footer, text="저장 계획 재검토 / 완료 확인")
+        buttons["저장 계획 재검토 / 완료 확인"].pack(side="right")
+        ttk.Button(footer, text="이력 리플레이", command=lambda: invoke(lambda: on_replay(root))).pack(side="right", padx=4)
+    history.pack(side="bottom", before=comparison, fill="x", padx=10, pady=3)
     if demo:
         from demo import connect_gui
 

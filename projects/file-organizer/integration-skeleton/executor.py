@@ -25,6 +25,15 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def default_journal_path(output_root: str) -> str:
+    """결과 드라이브에 새 실행 기록 이름을 정한다. 실제 생성은 파일 실행과 함께 한다."""
+    output = safety.local_path(output_root)
+    directory = next((path for path in (output, *output.parents) if path.is_dir()), None)
+    if directory is None:
+        raise ValueError(f"실행 기록을 저장할 결과 드라이브에 접근할 수 없습니다: {output}")
+    return str(directory / f"japa-{uuid4().hex}.jsonl")
+
+
 def _items(plan: Plan) -> Iterator[tuple[PlanItem, ScannedFile, Path, Path]]:
     files = {f["file_id"]: f for f in plan["files"]}
     for item in plan["items"]:
@@ -74,7 +83,8 @@ def _check_snapshot(file: ScannedFile, state: os.stat_result) -> None:
     unit = 10 ** (6 - digits)
     actual = datetime.fromtimestamp(state.st_mtime, timezone.utc)
     actual = actual.replace(microsecond=actual.microsecond // unit * unit)
-    if file["size_bytes"] != state.st_size or expected != actual:
+    if (file["size_bytes"] != state.st_size or expected != actual
+            or ("mtime_ns" in file and file["mtime_ns"] != state.st_mtime_ns)):
         raise ValueError(f"스캔 후 원본이 변경되었습니다: {file['rel_path']}")
 
 

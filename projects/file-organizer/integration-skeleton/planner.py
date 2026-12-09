@@ -47,6 +47,8 @@ def _validate_permissions(value: object) -> None:
 def _validate_file(file: ScannedFile) -> None:
     if "permissions" in file:
         _validate_permissions(file["permissions"])
+    if "mtime_ns" in file and type(file["mtime_ns"]) is not int:
+        raise ValueError("mtime_ns는 정수여야 합니다")
     relative = _relative(file["rel_path"])
     if file["name"] != relative.name:
         raise ValueError("name이 rel_path의 파일명과 다릅니다")

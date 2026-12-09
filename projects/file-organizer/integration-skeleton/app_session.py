@@ -41,7 +41,7 @@ class AppSession:
         return True
 
     def send(self, command: str) -> None:
-        if command not in ("show", "quit"):
+        if command not in ("show", "background", "quit"):
             raise ValueError("지원하지 않는 세션 명령입니다")
         (self.directory / (command + ".request")).touch()
 
@@ -49,7 +49,7 @@ class AppSession:
         if self.stream is None:
             raise RuntimeError("세션 소유자만 명령을 소비할 수 있습니다")
         commands = []
-        for command in ("quit", "show"):
+        for command in ("quit", "background", "show"):
             try:
                 (self.directory / (command + ".request")).unlink()
             except FileNotFoundError:

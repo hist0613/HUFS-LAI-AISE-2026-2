@@ -129,6 +129,7 @@ class ContractTests(unittest.TestCase):
     def test_llm_uses_reviewed_request_and_same_plan_pipeline(self):
         files = [sample_file()]
         files[0]["permissions"] = {"read_only": True}
+        files[0]["mtime_ns"] = 1795305600123456700
         request: models.LLMRequest = {"files": [sample_file()], "output_dirs": [], "excerpts": []}
         with patch("safety.validate_roots"), patch("safety.validate_plan"), patch(
             "classifier.classify_llm", return_value=sample_plan()["items"]
@@ -140,6 +141,7 @@ class ContractTests(unittest.TestCase):
         resolve.assert_called_once()
         self.assertFalse(result["items"][0]["approved"])
         self.assertEqual(result["files"][0]["permissions"], {"read_only": True})
+        self.assertEqual(result["files"][0]["mtime_ns"], files[0]["mtime_ns"])
 
     def test_plan_permissions_round_trip_accepts_legacy_and_windows_attributes(self):
         with TemporaryDirectory() as name:
@@ -152,6 +154,7 @@ class ContractTests(unittest.TestCase):
                     file = sample_file()
                     if permissions is not None:
                         file["permissions"] = permissions
+                        file["mtime_ns"] = 1795305600123456700
                     plan["files"] = [file]
                     path = str(root / f"plan-{index}.json")
                     planner.save_plan(plan, path)

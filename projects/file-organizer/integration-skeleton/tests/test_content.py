@@ -102,3 +102,145 @@ class RequestTests(unittest.TestCase):
         self.assertEqual([file["file_id"] for file in sent["files"]], ["f_0001"])
         self.assertEqual(items[0]["target_rel_path"], "과제/보고서.pdf")
         self.assertFalse(items[0]["approved"])
+import json
+import sys
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+if __name__ == "__main__":
+    # 파일을 직접 실행할 때 통합 스켈레톤의 모듈을 찾을 수 있게 한다.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from cli import select_files
+from content import build_llm_request, extract_excerpts
+from scanner import scan_files
+from test_contracts import sample_file
+
+
+class ContentTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def selected_files(self):
+        return [{**file, "selected": True} for file in scan_files(str(self.root))]
+
+    def test_reads_only_allowed_selected_documents_and_limits_characters(self):
+        (self.root / "notes.TXT").write_text("가나다라마", encoding="utf-8-sig")
+        (self.root / "readme.md").write_text("# 제목", encoding="utf-8")
+        (self.root / "skip.md").write_text("private", encoding="utf-8")
+        notes, readme, skipped = self.selected_files()
+        skipped["rel_path"] = "../outside.md"
+        result = extract_excerpts(
+            str(self.root), [notes, readme, skipped], allowed_ids=[notes["file_id"], readme["file_id"]], max_chars=3
+        )
+        self.assertEqual(
+            result,
+            [
+                {"file_id": notes["file_id"], "text": "가나다", "error": None},
+                {"file_id": readme["file_id"], "text": "# 제", "error": None},
+            ],
+        )
+
+    def test_rejects_unknown_or_unselected_ids_before_reading(self):
+        selected, unselected = sample_file("ok"), sample_file("off", False)
+        for invalid_id in ("missing", "off"):
+            with self.subTest(file_id=invalid_id), patch.object(Path, "open") as open_file:
+                with self.assertRaises(ValueError):
+                    extract_excerpts(
+                        str(self.root), [selected, unselected], allowed_ids=["ok", invalid_id], max_chars=2
+                    )
+                open_file.assert_not_called()
+
+    def test_rejects_invalid_length_and_path(self):
+        for limit in (0, -1):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                extract_excerpts(str(self.root), [], allowed_ids=[], max_chars=limit)
+        for path in ("../private.txt", "nested/../private.txt", "C:private.txt", "/private.txt", "nested\\private.txt"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                file = {**sample_file("one"), "rel_path": path}
+                extract_excerpts(str(self.root), [file], allowed_ids=["one"], max_chars=4)
+
+    def test_missing_unsupported_and_invalid_text_are_individual_errors(self):
+        (self.root / "broken.txt").write_bytes(b"\xff")
+        (self.root / "gone.txt").touch()
+        (self.root / "image.png").touch()
+        (self.root / "ok.txt").write_text("OK", encoding="utf-8")
+        files = self.selected_files()
+        (self.root / "gone.txt").unlink()
+        result = extract_excerpts(str(self.root), files, allowed_ids=[file["file_id"] for file in files], max_chars=8)
+        self.assertEqual([excerpt["text"] for excerpt in result], ["", "", "", "OK"])
+        self.assertTrue(all(excerpt["error"] for excerpt in result[:3]))
+        self.assertIsNone(result[3]["error"])
+
+    def test_request_contains_only_selected_files_and_successful_excerpts(self):
+        (self.root / "문서" / "보고서").mkdir(parents=True)
+        (self.root / "사진").mkdir()
+        (self.root / "root.txt").touch()
+        first, second, unselected = sample_file("ok"), sample_file("failed"), sample_file("off", False)
+        ok = {"file_id": "ok", "text": "preview", "error": None}
+        failure = {"file_id": "failed", "text": "", "error": "unreadable"}
+        request = build_llm_request([first, second, unselected], str(self.root), [ok, failure])
+        self.assertEqual(
+            request, {"files": [first, second], "output_dirs": ["문서", "문서/보고서", "사진"], "excerpts": [ok]}
+        )
+        self.assertNotIn(str(self.root), json.dumps(request))
+        self.assertIsNot(request["files"][0], first)
+        self.assertIsNot(request["excerpts"][0], ok)
+
+    def test_request_without_existing_output_directory_or_excerpts(self):
+        file = sample_file("ok")
+        result = build_llm_request([file], str(self.root / "new"), [])
+        self.assertEqual(result, {"files": [file], "output_dirs": [], "excerpts": []})
+
+    def test_request_rejects_body_for_unselected_file_and_absolute_metadata(self):
+        bad_excerpt = {"file_id": "other", "text": "private", "error": None}
+        with self.assertRaises(ValueError):
+            build_llm_request([sample_file("other", False)], str(self.root), [bad_excerpt])
+        with self.assertRaises(ValueError):
+            build_llm_request([{**sample_file("ok"), "rel_path": "/private.txt"}], str(self.root), [])
+
+    def test_request_validates_ids_of_failed_excerpts_before_filtering(self):
+        selected = sample_file("ok")
+        unselected = sample_file("off", False)
+        success = {"file_id": "ok", "text": "preview", "error": None}
+        for bad_id in ("missing", "off", "ok"):
+            with self.subTest(file_id=bad_id), self.assertRaises(ValueError):
+                failed = {"file_id": bad_id, "text": "", "error": "unreadable"}
+                build_llm_request([selected, unselected], str(self.root), [failed, success])
+
+    def test_selected_file_keeps_same_id_through_to_request(self):
+        (self.root / "first.md").write_text("include", encoding="utf-8")
+        (self.root / "second.md").write_text("exclude", encoding="utf-8")
+        files = scan_files(str(self.root))
+        with patch("builtins.input", side_effect=["1", ""]), redirect_stdout(StringIO()):
+            selected = select_files(files)
+        excerpts = extract_excerpts(str(self.root), selected, allowed_ids=[files[0]["file_id"]], max_chars=3)
+        request = build_llm_request(selected, str(self.root / "new-output"), excerpts)
+        self.assertEqual(request["files"], [{**files[0], "selected": True}])
+        self.assertEqual(request["excerpts"], [{"file_id": files[0]["file_id"], "text": "inc", "error": None}])
+
+    def test_directory_links_are_neither_read_nor_listed_in_request(self):
+        base = self.root / "base"
+        external = self.root / "external"
+        base.mkdir()
+        external.mkdir()
+        (external / "private.txt").write_text("private", encoding="utf-8")
+        try:
+            (base / "alias").symlink_to(external, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"Cannot create symlinks: {exc}")
+        file = {**sample_file("id"), "rel_path": "alias/private.txt", "name": "private.txt"}
+        with self.assertRaises(ValueError):
+            extract_excerpts(str(base), [file], allowed_ids=["id"], max_chars=8)
+        request = build_llm_request([], str(base), [])
+        self.assertEqual(request["output_dirs"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -28,8 +28,8 @@ def _relative(value: str) -> PurePosixPath:
     return PurePosixPath(value)
 
 
-def _record(value: object, fields: frozenset[str], label: str) -> None:
-    if not isinstance(value, dict) or value.keys() != fields:
+def _record(value: object, fields: frozenset[str], label: str, *, optional: frozenset[str] = frozenset()) -> None:
+    if not isinstance(value, dict) or not (fields <= value.keys() <= fields | optional):
         raise ValueError(f"{label} 필드가 누락되거나 추가되었습니다")
 
 
@@ -39,7 +39,14 @@ def _identifier(value: str, seen: set[str], label: str) -> None:
     seen.add(value)
 
 
+def _validate_permissions(value: object) -> None:
+    if not isinstance(value, dict) or value.keys() != {"read_only"} or type(value["read_only"]) is not bool:
+        raise ValueError("permissions는 read_only 불리언을 가진 객체여야 합니다")
+
+
 def _validate_file(file: ScannedFile) -> None:
+    if "permissions" in file:
+        _validate_permissions(file["permissions"])
     relative = _relative(file["rel_path"])
     if file["name"] != relative.name:
         raise ValueError("name이 rel_path의 파일명과 다릅니다")
@@ -74,7 +81,7 @@ def _validate_plan(data: object) -> Plan:
 
     file_ids: set[str] = set()
     for file in plan["files"]:
-        _record(file, ScannedFile.__required_keys__, "ScannedFile")
+        _record(file, ScannedFile.__required_keys__, "ScannedFile", optional=ScannedFile.__optional_keys__)
         _identifier(file["file_id"], file_ids, "file_id")
         _validate_file(file)
 

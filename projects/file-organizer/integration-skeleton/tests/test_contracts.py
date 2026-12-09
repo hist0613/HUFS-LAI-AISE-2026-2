@@ -128,7 +128,8 @@ class ContractTests(unittest.TestCase):
 
     def test_llm_uses_reviewed_request_and_same_plan_pipeline(self):
         files = [sample_file()]
-        request: models.LLMRequest = {"files": files, "output_dirs": [], "excerpts": []}
+        files[0]["permissions"] = {"read_only": True}
+        request: models.LLMRequest = {"files": [sample_file()], "output_dirs": [], "excerpts": []}
         with patch("safety.validate_roots"), patch("safety.validate_plan"), patch(
             "classifier.classify_llm", return_value=sample_plan()["items"]
         ) as llm, patch("planner.resolve_conflicts", side_effect=lambda plan: plan) as resolve:
@@ -138,6 +139,23 @@ class ContractTests(unittest.TestCase):
         llm.assert_called_once_with(request, endpoint="mock", model="mock")
         resolve.assert_called_once()
         self.assertFalse(result["items"][0]["approved"])
+        self.assertEqual(result["files"][0]["permissions"], {"read_only": True})
+
+    def test_plan_permissions_round_trip_accepts_legacy_and_windows_attributes(self):
+        with TemporaryDirectory() as name:
+            root = Path(name)
+            plan = sample_plan()
+            plan["source_root"] = str(root / "source")
+            plan["output_root"] = str(root / "output")
+            for index, permissions in enumerate((None, {"read_only": True}, {"read_only": False})):
+                with self.subTest(permissions=permissions):
+                    file = sample_file()
+                    if permissions is not None:
+                        file["permissions"] = permissions
+                    plan["files"] = [file]
+                    path = str(root / f"plan-{index}.json")
+                    planner.save_plan(plan, path)
+                    self.assertEqual(planner.load_plan(path)["files"], [file])
 
     def test_changed_selection_blocks_llm_submission(self):
         request = {"files": [sample_file()], "output_dirs": [], "excerpts": []}

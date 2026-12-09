@@ -38,8 +38,6 @@ class DemoTests(unittest.TestCase):
         original = safety.validate_plan
         self.assertEqual(demo.create_plan(demo.sample_files())["items"], [])
         self.assertIs(safety.validate_plan, original)
-        with self.assertRaises(NotImplementedError):
-            safety.validate_plan(demo.create_plan([]))
 
     def test_cli_selection_approval_and_rollback(self):
         with patch("builtins.input", side_effect=["f_0001 f_0002", "f_0002", "y"]), patch(

@@ -1,6 +1,7 @@
 """Role A/D: CLI 입출력. 함수 내부에서 분류/파일 실행 알고리즘을 만들지 않는다."""
 
 import copy
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -280,6 +281,29 @@ def review_plan(plan: Plan) -> Plan:
         else:
             _print_review_usage()
 
+    스캔/선택 → 규칙 또는 동의한 LLM 요청 → 계획 → 검토 → 실행.
+    계획 저장/불러오기, 기록 기반 재개/되돌리기도 같은 핵심 함수를 호출한다.
+    """
+    raise NotImplementedError("TODO: CLI 전체 흐름 연결")
+
+
+def run_plan(path: str, journal_path: str) -> None:
+    """기존 분류기 없이 Plan JSON의 제안 목록을 미리보고 한 번 승인한다."""
+    import json
+    from pathlib import Path
+    import executor
+
+    plan = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+    def confirm(preview: str) -> bool:
+        print(f"원본: {plan['source_root']}\n결과: {plan['output_root']}")
+        print(f"미리보기 폴더: {preview}")
+        if plan["items"][0]["action"] == "move":
+            print(executor.MOVE_WARNING)
+        return input(f"위 계획 {len(plan['items'])}건 전체를 실행할까요? [y/N] ").strip().lower() == "y"
+
+    entries = executor.review_and_execute(plan, journal_path, confirm)
+    print(f"{len(entries)}건 완료. 기록: {journal_path}" if entries else "실행한 항목이 없습니다.")
 
 def _prompt_yes_no(prompt: str, *, default: bool = False) -> bool:
     """간단한 y/n 확인 입력을 받는다."""
@@ -387,10 +411,24 @@ def _execute_reviewed_plan(reviewed: Plan) -> None:
     _print_entries(entries)
 
 
-def _handle_organize(source_root: str, output_root: str) -> None:
+def _handle_organize(
+    source_root: str,
+    output_root: str,
+    *,
+    modified_from: date | datetime | None,
+    modified_to: date | datetime | None,
+    extensions: tuple[str, ...],
+) -> None:
     """탐색 -> 선택 -> 분류 -> 검토 -> 저장/실행 흐름을 수행한다."""
     max_depth, exclude_dirs = _prompt_scan_options()
-    scanned = scanner.scan_files(source_root, max_depth=max_depth, exclude_dirs=exclude_dirs)
+    scanned = scanner.scan_files(
+        source_root,
+        max_depth=max_depth,
+        exclude_dirs=exclude_dirs,
+        modified_from=modified_from,
+        modified_to=modified_to,
+        extensions=extensions,
+    )
     selected_files = select_files(scanned)
     if not any(file["selected"] for file in selected_files):
         print("선택된 파일이 없습니다.")
@@ -463,8 +501,15 @@ def _handle_history_and_rollback() -> None:
             print("충돌(CONFLICT) 항목은 외부 변경을 보존하기 위해 삭제하지 않았습니다.")
 
 
-def run_cli(source_root: str, output_root: str) -> None:
-    """두 절대 루트 -> CLI 상호작용."""
+def run_cli(
+    source_root: str,
+    output_root: str,
+    *,
+    modified_from: date | datetime | None = None,
+    modified_to: date | datetime | None = None,
+    extensions: tuple[str, ...] = (),
+) -> None:
+    """두 절대 루트와 선택적인 스캔 필터 -> CLI 상호작용."""
     src = str(Path(source_root).resolve())
     dst = str(Path(output_root).resolve())
     safety.validate_roots(src, dst)
@@ -472,7 +517,7 @@ def run_cli(source_root: str, output_root: str) -> None:
     try:
         choice = input("작업 선택 (1/2/3/4/q): ").strip().lower()
         if choice == "1":
-            _handle_organize(src, dst)
+            _handle_organize(src, dst, modified_from=modified_from, modified_to=modified_to, extensions=extensions)
         elif choice == "2":
             _handle_load_plan()
         elif choice == "3":

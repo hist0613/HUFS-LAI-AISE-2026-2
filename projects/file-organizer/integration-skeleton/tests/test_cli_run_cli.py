@@ -1,11 +1,15 @@
 """Role D TDD: cli.run_cli 전체 흐름, 동의/경고 경계, 예외·복구 연결 테스트."""
 
 import io
+import os
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import cli
+import main
 from models import JournalEntry, Plan, ScannedFile
 
 
@@ -58,6 +62,69 @@ def make_entry(status: str = "COMMITTED") -> JournalEntry:
 
 
 class RunCliTests(unittest.TestCase):
+    def test_cli_flags_filter_files_before_selection(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "input"
+            source.mkdir()
+            for name, day in (("stale.pdf", 1), ("eligible.PDF", 2), ("notes.md", 2), ("later.pdf", 3)):
+                path = source / name
+                path.touch()
+                stamp = datetime(2026, 12, day, 12).timestamp()
+                os.utime(path, (stamp, stamp))
+            argv = [
+                "main.py",
+                "--cli",
+                str(source),
+                str(root / "output"),
+                "--modified-from",
+                "2026-12-02",
+                "--modified-to",
+                "2026-12-02",
+                "--extensions",
+                ".PDF",
+                "txt",
+            ]
+            with patch("sys.argv", argv), patch("safety.validate_roots"), patch(
+                "builtins.input", side_effect=["1", "", "", ""]
+            ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(main.main(), 0)
+
+        output = stdout.getvalue()
+        self.assertIn("eligible.PDF", output)
+        for name in ("stale.pdf", "notes.md", "later.pdf"):
+            self.assertNotIn(name, output)
+
+    def test_cli_accepts_utc_cutoff_with_seconds(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "input"
+            source.mkdir()
+            cutoff = datetime(2026, 12, 8, 17, 30, tzinfo=timezone.utc)
+            for name, modified in (("include.pdf", cutoff), ("before.pdf", cutoff - timedelta(seconds=1))):
+                path = source / name
+                path.touch()
+                stamp = modified.timestamp()
+                os.utime(path, (stamp, stamp))
+            argv = ["main.py", "--cli", str(source), str(root / "output"), "--modified-from", "2026-12-08T17:30:00Z"]
+            with patch("sys.argv", argv), patch("safety.validate_roots"), patch(
+                "builtins.input", side_effect=["1", "", "", ""]
+            ), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                self.assertEqual(main.main(), 0)
+
+        self.assertIn("include.pdf", stdout.getvalue())
+        self.assertNotIn("before.pdf", stdout.getvalue())
+
+    def test_cli_flag_rejects_invalid_date(self):
+        for value in ("2026-02-30", "20261202", "2026-12-08T17:30:00", "2026-12-08T17:30Z"):
+            argv = ["main.py", "--cli", "src", "out", "--modified-from", value]
+            with self.subTest(value=value), patch("sys.argv", argv), patch(
+                "sys.stderr", new_callable=io.StringIO
+            ) as stderr, self.assertRaises(SystemExit) as error:
+                main.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("YYYY-MM-DD", stderr.getvalue())
+
     def test_llm_symlink_happy_path_call_order(self):
         call_order: list[str] = []
         plan = make_plan(approved=False)

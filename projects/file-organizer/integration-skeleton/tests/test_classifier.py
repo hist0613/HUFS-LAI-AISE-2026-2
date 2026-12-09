@@ -221,6 +221,30 @@ class APITests(unittest.TestCase):
             with self.subTest(prefix=raw[:40]), self.assertRaises(RuntimeError):
                 classifier._call_llm("system", "{}", endpoint="", model="")
 
+    def test_reasoning_effort_env_option_and_validation(self):
+        classifier._call_llm("system", "{}", endpoint="", model="")
+        self.assertNotIn("reasoning_effort", json.loads(self.open.call_args.args[0].data))
+
+        self.open.return_value = io.BytesIO(completion(json.dumps([ROW])))
+        with patch.dict("os.environ", {"JAPA_LLM_REASONING_EFFORT": "none"}):
+            classifier._call_llm("system", "{}", endpoint="", model="")
+        self.assertEqual(json.loads(self.open.call_args.args[0].data)["reasoning_effort"], "none")
+
+        self.factory.reset_mock()
+        with patch.dict("os.environ", {"JAPA_LLM_REASONING_EFFORT": "invalid"}):
+            with self.assertRaises(RuntimeError):
+                classifier._call_llm("system", "{}", endpoint="", model="")
+        self.factory.assert_not_called()
+
+    def test_specific_response_error_messages(self):
+        self.open.return_value = io.BytesIO(completion("[]", "length"))
+        with self.assertRaisesRegex(RuntimeError, "length"):
+            classifier._call_llm("system", "{}", endpoint="", model="")
+
+        self.open.return_value = io.BytesIO(completion("   "))
+        with self.assertRaisesRegex(RuntimeError, "비어 있습니다"):
+            classifier._call_llm("system", "{}", endpoint="", model="")
+
 
 if __name__ == "__main__":
     unittest.main()

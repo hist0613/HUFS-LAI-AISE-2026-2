@@ -114,6 +114,9 @@ _INSTRUCTIONS = (
 _MAX_RESPONSE_BYTES = 1024 * 1024
 
 
+_ALLOWED_REASONING_EFFORTS = ("none", "low", "medium", "high")
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req: Request, fp: object, code: int, msg: str,
                          headers: object, newurl: str) -> None:
@@ -130,25 +133,29 @@ def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -
     _LAST_FAILURE_DETAIL.clear()
     endpoint = endpoint.strip() or os.environ.get("JAPA_LLM_ENDPOINT", DEFAULT_LLM_ENDPOINT).strip()
     model = model.strip() or os.environ.get("JAPA_LLM_MODEL", DEFAULT_LLM_MODEL).strip()
+    reasoning_effort = os.environ.get("JAPA_LLM_REASONING_EFFORT", "").strip().lower()
     try:
         address = urlsplit(endpoint)
         timeout = float(os.environ.get("JAPA_LLM_TIMEOUT", "30"))
         if (address.scheme not in ("http", "https") or not address.hostname
                 or address.username is not None or address.password is not None or address.fragment
-                or address.port == 0 or not model or not math.isfinite(timeout) or timeout <= 0):
+                or address.port == 0 or not model or not math.isfinite(timeout) or timeout <= 0
+                or (reasoning_effort and reasoning_effort not in _ALLOWED_REASONING_EFFORTS)):
             raise ValueError
     except ValueError:
         _LAST_FAILURE_DETAIL.update({
             "stage": "config",
             "model": model,
-            "reason": "invalid endpoint, model, or timeout",
+            "reason": "invalid endpoint, model, timeout, or reasoning_effort",
         })
         raise RuntimeError("LLM endpoint, model, timeout 설정을 확인하세요") from None
 
-    payload = {"model": model, "stream": False, "messages": [
+    payload: dict[str, object] = {"model": model, "stream": False, "messages": [
         {"role": "system", "content": instructions},
         {"role": "user", "content": data_json},
     ]}
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     api_key = os.environ.get("JAPA_LLM_API_KEY", "").strip()
     if api_key:
@@ -192,16 +199,47 @@ def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -
         choice = body["choices"][0]
         message = choice["message"]
         content = message["content"]
-        if (choice.get("finish_reason") != "stop" or message.get("tool_calls")
-                or not isinstance(content, str) or not content.strip()):
-            raise ValueError
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
         _LAST_FAILURE_DETAIL.update({
             "stage": "response_format",
             "model": model,
             "raw_preview": raw.decode("utf-8", errors="replace")[:2000],
         })
-        raise RuntimeError("LLM 응답이 비어 있거나 형식이 잘못되었거나 완료되지 않았습니다") from None
+        raise RuntimeError("LLM 응답 형식이 잘못되었습니다") from None
+
+    finish_reason = choice.get("finish_reason")
+    if finish_reason == "length":
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "response_truncated",
+            "model": model,
+            "finish_reason": finish_reason,
+            "raw_preview": raw.decode("utf-8", errors="replace")[:2000],
+        })
+        raise RuntimeError(
+            "LLM 응답이 최대 길이 제한으로 잘렸습니다 (finish_reason=length). JAPA_LLM_REASONING_EFFORT=none 설정을 검토하세요"
+        )
+    if finish_reason != "stop":
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "response_incomplete",
+            "model": model,
+            "finish_reason": finish_reason,
+            "raw_preview": raw.decode("utf-8", errors="replace")[:2000],
+        })
+        raise RuntimeError(f"LLM 응답이 정상 완료되지 않았습니다 (finish_reason={finish_reason!r})")
+    if message.get("tool_calls"):
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "response_tool_calls",
+            "model": model,
+            "raw_preview": raw.decode("utf-8", errors="replace")[:2000],
+        })
+        raise RuntimeError("LLM이 분류 결과 대신 tool_calls를 반환했습니다")
+    if not isinstance(content, str) or not content.strip():
+        _LAST_FAILURE_DETAIL.update({
+            "stage": "response_empty",
+            "model": model,
+            "raw_preview": raw.decode("utf-8", errors="replace")[:2000],
+        })
+        raise RuntimeError("LLM 응답 본문(content)이 비어 있습니다")
     return content
 
 

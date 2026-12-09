@@ -71,22 +71,38 @@ class GuiScanPreviewTests(unittest.TestCase):
             gui.on_preview("src", "out")
 
         gui.get_state()["files"] = make_files(selected=True)
+        gui.configure_options(allow_excerpts=False, llm_confirm_callback=lambda r: True)
         order: list[str] = []
+        req = {"files": make_files(selected=True), "output_dirs": [], "excerpts": []}
         plan = make_plan(approved=False)
         req = {"files": make_files(selected=True), "output_dirs": [], "excerpts": []}
-        gui.configure_options(llm_confirm_callback=lambda r: True)
-        with patch("safety.check_execution_support"), patch("content.build_llm_request", return_value=req), patch(
-            "safety.validate_roots", side_effect=lambda *a: order.append("validate_roots")
+        gui.configure_options(allow_excerpts=False, llm_confirm_callback=lambda r: True)
+        with patch("safety.check_execution_support"), patch(
+            "safety.validate_roots",
+            side_effect=lambda *a: order.append("validate_roots"),
         ), patch(
-            "workflow.create_plan", autospec=True,
-            side_effect=lambda *a, **kw: order.append("create_plan") or plan
+            "content.build_llm_request",
+            side_effect=lambda *a, **kw: order.append("build_llm_request") or req,
+        ), patch(
+            "workflow.create_plan",
+            autospec=True,
+            side_effect=lambda *a, **kw: order.append("create_plan") or plan,
         ) as mock_create:
             gui.on_preview("src", "out")
+
         mock_create.assert_called_once_with(
-            str(Path("src").resolve()), str(Path("out").resolve()),
-            gui.get_state()["files"], action="symlink", request=req, endpoint="", model="",
+            str(Path("src").resolve()),
+            str(Path("out").resolve()),
+            gui.get_state()["files"],
+            action="symlink",
+            request=req,
+            endpoint="",
+            model="",
         )
-        self.assertEqual(order, ["validate_roots", "create_plan"])
+        self.assertEqual(
+            order,
+            ["validate_roots", "build_llm_request", "create_plan"],
+        )
         self.assertEqual(gui.get_state()["plan"], plan)
         self.assertFalse(gui.get_state()["plan"]["items"][0]["approved"])
 

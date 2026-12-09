@@ -1,0 +1,254 @@
+"""감지 파일의 요청 검토와 정리 전후 Treeview. 처리 작업은 별도 스레드에서 수행한다."""
+
+import json
+import os
+import queue
+import threading
+import tkinter as tk
+from collections.abc import Callable
+from functools import partial
+from pathlib import PurePosixPath
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from auto_review import AutoReview
+from executor import MOVE_WARNING
+
+
+def perform(outbox: queue.Queue, name: str, operation: Callable[[], object]) -> None:
+    try:
+        outbox.put((name, operation(), None))
+    except Exception as error:
+        # UI 경계에 전달한다. 실패를 성공이나 빈 계획으로 바꾸지 않는다.
+        outbox.put((name, None, error))
+
+
+class ReviewWindow(tk.Toplevel):
+    def __init__(self, parent: tk.Misc, review: AutoReview) -> None:
+        super().__init__(parent)
+        self.title("신규 파일 분류 · 전송 동의 및 정리 계획 검토")
+        self.geometry("1050x720")
+        self.review = review
+        self.outbox = queue.Queue()
+        self.closed, self.busy = False, False
+        self.stage = "preparing"
+        self.endpoint = tk.StringVar(self, value=os.environ.get("JAPA_LLM_ENDPOINT", ""))
+        self.model = tk.StringVar(self, value=os.environ.get("JAPA_LLM_MODEL", ""))
+        self.mode = tk.StringVar(self, value="symlink")
+        self.status = tk.StringVar(self, value="신규 파일과 Target 구조를 확인하는 중입니다…")
+        self.inputs = []
+        for label, variable in (("전송할 서버 endpoint", self.endpoint), ("모델", self.model)):
+            row = ttk.Frame(self)
+            row.pack(fill="x", padx=10, pady=3)
+            ttk.Label(row, text=label, width=24).pack(side="left")
+            entry = ttk.Entry(row, textvariable=variable)
+            entry.pack(fill="x", expand=True)
+            self.inputs.append(entry)
+        row = ttk.Frame(self)
+        row.pack(fill="x", padx=10)
+        ttk.Label(row, text="정리 방식").pack(side="left")
+        self.mode_box = ttk.Combobox(row, textvariable=self.mode, values=("symlink", "move"), state="readonly", width=12)
+        self.mode_box.pack(side="left")
+        ttk.Label(row, text="기본값: 심링크 · 실제 이동은 move 선택 및 최종 확인 필요").pack(side="left", padx=8)
+        ttk.Label(self, text="아래 파일 메타데이터와 Target 이름·하위 폴더 구조만 전송합니다. 본문은 전송하지 않습니다.").pack(pady=5)
+        self.payload = tk.Text(self, height=7, wrap="word", state="disabled")
+        self.payload.pack(fill="x", padx=10)
+        self.send_button = ttk.Button(self, text="위 내용을 이 서버에 전송하는 데 동의하고 분류", command=self.send)
+        self.send_button.pack(pady=6)
+        comparison = ttk.Frame(self)
+        comparison.pack(fill="both", expand=True, padx=10)
+        trees = []
+        for title in ("정리 전", "정리 후 · 최종 경로 및 이름 충돌 해결 결과"):
+            box = ttk.LabelFrame(comparison, text=title)
+            box.pack(side="left", fill="both", expand=True)
+            tree = ttk.Treeview(box, columns=("state",), show="tree headings", selectmode="extended")
+            tree.heading("#0", text="폴더 / 파일")
+            tree.heading("state", text="승인 · 이름 변경")
+            tree.column("state", width=140)
+            tree.pack(fill="both", expand=True)
+            trees.append(tree)
+        self.before_tree, self.after_tree = trees
+        self.positions: dict[str, tuple[int, int]] = {}
+        self.after_tree.bind("<<TreeviewSelect>>", self.show_reason)
+        self.reason = tk.StringVar(self, value="항목을 선택하면 분류 이유가 표시됩니다.")
+        ttk.Label(self, textvariable=self.reason, wraplength=1000).pack(fill="x", padx=10, pady=4)
+        controls = ttk.Frame(self)
+        controls.pack(pady=5)
+        self.approve_button = ttk.Button(controls, text="선택 항목 승인", command=lambda: self.approve(True))
+        self.exclude_button = ttk.Button(controls, text="선택 항목 제외", command=lambda: self.approve(False))
+        self.edit_button = ttk.Button(controls, text="선택 목적지 수정", command=self.edit)
+        self.execute_button = ttk.Button(controls, text="승인 항목 실행", command=self.execute)
+        for button in (self.approve_button, self.exclude_button, self.edit_button, self.execute_button):
+            button.pack(side="left", padx=3)
+        ttk.Button(controls, text="거절 / 닫기", command=self.close).pack(side="left", padx=3)
+        ttk.Label(self, textvariable=self.status, wraplength=1000).pack(fill="x", padx=10, pady=5)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Destroy>", self.on_destroy)
+        self.poll_id = self.after(100, self.poll)
+        self.submit("prepare", review.prepare)
+
+    def buttons(self) -> None:
+        valid = not self.busy and not self.review.cancelled.is_set()
+        self.send_button.configure(state="normal" if valid and self.stage == "consent" else "disabled")
+        state = "normal" if valid and self.stage == "review" and not self.review.attempted else "disabled"
+        for button in (self.approve_button, self.exclude_button, self.edit_button, self.execute_button):
+            button.configure(state=state)
+        for entry in self.inputs:
+            entry.configure(state="normal" if self.stage == "consent" and not self.busy else "disabled")
+        self.mode_box.configure(state="readonly" if self.stage == "consent" and not self.busy else "disabled")
+
+    def submit(self, name: str, operation: Callable[[], object]) -> None:
+        if self.busy or self.closed:
+            return
+        self.busy = True
+        self.buttons()
+        threading.Thread(target=perform, args=(self.outbox, name, operation), daemon=True, name="japa-review").start()
+
+    def send(self) -> None:
+        if self.busy or self.stage != "consent" or self.review.cancelled.is_set():
+            return
+        endpoint, model = self.endpoint.get().strip(), self.model.get().strip()
+        if not endpoint or not model:
+            self.status.set("전송할 서버 endpoint와 모델을 입력하세요.")
+            return
+        action = self.mode.get()
+        if action == "move" and not messagebox.askyesno("실제 이동 모드", MOVE_WARNING, parent=self):
+            self.mode.set("symlink")
+            return
+        self.status.set("동의한 요청을 전송하고 분류 응답을 기다리는 중입니다…")
+        self.submit("classify", partial(self.review.classify, endpoint, model, consent=True, action=action))
+
+    def render(self) -> None:
+        for tree in (self.before_tree, self.after_tree):
+            tree.delete(*tree.get_children())
+        self.positions.clear()
+        for plan_index, plan in enumerate(self.review.plans):
+            source = self.before_tree.insert("", "end", text=plan["source_root"], open=True)
+            target = self.after_tree.insert("", "end", text=plan["output_root"], open=True)
+            files = {file["file_id"]: file for file in plan["files"]}
+            branches = {}
+            for item_index, item in enumerate(plan["items"]):
+                file = files[item["file_id"]]
+                self.insert_path(self.before_tree, source, file["rel_path"], (), branches)
+                changed = file["name"] != PurePosixPath(item["target_rel_path"]).name
+                label = ("승인" if item["approved"] else "미승인") + (" · 이름 변경" if changed else "")
+                node = self.insert_path(self.after_tree, target, item["target_rel_path"], (label,), branches)
+                self.positions[node] = plan_index, item_index
+
+    def insert_path(self, tree: ttk.Treeview, parent: str, relative: str, values: tuple,
+                    branches: dict) -> str:
+        for part in PurePosixPath(relative).parts[:-1]:
+            key = (str(tree), parent, part)
+            if key not in branches:
+                branches[key] = tree.insert(parent, "end", text=part, open=True)
+            parent = branches[key]
+        return tree.insert(parent, "end", text=PurePosixPath(relative).name, values=values)
+
+    def selection(self) -> list[tuple[int, int]]:
+        return [self.positions[node] for node in self.after_tree.selection() if node in self.positions]
+
+    def show_reason(self, event: tk.Event | None = None) -> None:
+        positions = self.selection()
+        if positions:
+            plan, item = positions[0]
+            self.reason.set("분류 이유: " + self.review.plans[plan]["items"][item]["reason"])
+
+    def approve(self, approved: bool) -> None:
+        if self.busy or self.stage != "review":
+            return
+        positions = self.selection()
+        if not positions:
+            self.status.set("오른쪽 트리에서 파일 항목을 선택하세요.")
+            return
+        try:
+            self.review.approve(positions, approved)
+            self.render()
+            count = sum(item["approved"] is True for plan in self.review.plans for item in plan["items"])
+            self.status.set(f"승인 {count}개 · 실제 작업은 승인 항목 실행 버튼의 최종 확인 후 수행합니다.")
+        except ValueError as error:
+            self.status.set(str(error))
+
+    def edit(self) -> None:
+        positions = self.selection()
+        if self.busy or self.stage != "review" or len(positions) != 1:
+            return
+        plan, item = positions[0]
+        relative = simpledialog.askstring("목적지 수정", "현재 Target 안의 기존 폴더/파일명 (상대 경로)",
+                                         initialvalue=self.review.plans[plan]["items"][item]["target_rel_path"], parent=self)
+        if relative is not None:
+            self.status.set("수정한 목적지를 검증하는 중입니다…")
+            self.submit("edit", partial(self.review.edit, plan, item, relative))
+
+    def execute(self) -> None:
+        if self.busy or self.stage != "review" or self.review.attempted:
+            return
+        count = sum(item["approved"] is True for plan in self.review.plans for item in plan["items"])
+        if not count:
+            self.status.set("실행할 항목을 먼저 승인하세요.")
+            return
+        moving = self.review.action == "move"
+        warning = MOVE_WARNING if moving else "승인한 항목의 심링크를 생성합니다."
+        if not messagebox.askyesno("최종 실행 확인", f"{warning}\n승인된 {count}개 항목을 실행할까요?", parent=self):
+            return
+        directory = filedialog.askdirectory(parent=self, title="실행 기록을 저장할 폴더 (Source 밖)", mustexist=True)
+        if directory:
+            self.status.set("승인 항목을 재검증하고 실행하는 중입니다…")
+            self.submit("execute", partial(self.review.execute, directory, move_confirmed=moving))
+
+    def poll(self) -> None:
+        if self.closed:
+            return
+        try:
+            name, result, error = self.outbox.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self.busy = False
+            if self.review.cancelled.is_set():
+                self.stage = "invalid"
+                self.status.set("파일·설정 변경 또는 감시 종료로 무효화되었습니다. 다시 검토하세요.")
+            elif error is not None:
+                self.status.set(("담당 모듈이 아직 구현되지 않았습니다: " if isinstance(error, NotImplementedError)
+                                 else "처리 실패: ") + str(error))
+                if self.review.attempted:
+                    self.stage = "failed"
+                    self.status.set(self.status.get() + " 일부 항목이 처리되었을 수 있습니다. 실행 기록을 확인하세요.")
+                elif name not in ("edit", "execute"):
+                    self.stage = "failed"
+                self.render()
+            elif name == "prepare":
+                self.stage = "consent"
+                request = self.review.request
+                data = {"files": [{key: value for key, value in file.items() if key != "selected"} for file in request["files"]],
+                        "targets": request["targets"], "excerpts": []}
+                self.payload.configure(state="normal")
+                self.payload.insert("1.0", json.dumps(data, ensure_ascii=False, indent=2))
+                self.payload.configure(state="disabled")
+                self.status.set("서버 주소와 전송 내용을 검토하세요. 동의 전에는 전송하지 않습니다.")
+                self.deiconify()
+                self.lift()
+            elif name in ("classify", "edit"):
+                self.stage = "review"
+                self.render()
+                self.status.set(f"모든 항목은 미승인 상태입니다. 분류 보류 {len(self.review.pending)}개. 목적지를 확인하세요.")
+            elif name == "execute":
+                self.stage = "done"
+                self.status.set("실행 결과: " + (", ".join(entry["status"] for entry in result) or "반환된 실행 기록이 없습니다"))
+            self.buttons()
+        self.poll_id = self.after(100, self.poll)
+
+    def invalidate(self) -> None:
+        self.review.cancelled.set()
+        self.buttons()
+        self.status.set("감시 종료 또는 파일·설정 변경으로 무효화되었습니다.")
+
+    def on_destroy(self, event: tk.Event) -> None:
+        if event.widget is self and not self.closed:
+            self.closed = True
+            self.review.cancelled.set()
+            self.after_cancel(self.poll_id)
+
+    def close(self) -> None:
+        if self.busy and self.review.attempted:
+            self.status.set("실행 결과를 기다리고 있습니다. 이미 승인한 실행은 강제로 취소하지 않습니다.")
+            return
+        self.destroy()

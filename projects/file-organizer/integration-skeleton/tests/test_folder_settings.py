@@ -4,6 +4,8 @@ import threading
 import time
 import tkinter as tk
 import unittest
+
+import pytest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -13,19 +15,8 @@ import gui
 from folder_settings import FolderSettings, list_subdirectories
 
 
+@pytest.mark.usefixtures("gui_root")
 class FolderSettingsTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        try:
-            cls.root = tk.Tk()
-        except tk.TclError as error:
-            raise unittest.SkipTest(f"tk 초기화 불가: {error}")
-        cls.root.withdraw()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.root.destroy()
-
     def setUp(self):
         self.addCleanup(lambda: [widget.destroy() for widget in self.root.winfo_children()])
         temporary = TemporaryDirectory()

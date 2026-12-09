@@ -1,0 +1,172 @@
+"""실제 tkinter 위젯과 Mock API/실행 모듈을 사용한 자동 미리보기 테스트."""
+
+import json
+import threading
+import time
+import tkinter as tk
+import unittest
+
+import pytest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from auto_preview import ReviewWindow
+from auto_review import AutoReview
+from scanner import inspect_event_file
+from watch_monitor import WatchNotice, fingerprint
+from watch_panel import WatchWindow
+
+
+@pytest.mark.usefixtures("gui_root")
+class AutoPreviewTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name).resolve()
+        self.source, self.target = self.directory / "source", self.directory / "target"
+        self.source.mkdir()
+        (self.target / "docs").mkdir(parents=True)
+        path = self.source / "report.pdf"
+        path.write_bytes(b"data")
+        file, metadata = inspect_event_file(str(self.source), str(path))
+        file.update(file_id="f_1", selected=True)
+        self.notice = WatchNotice("ready", str(self.source), path.name, file, signature=fingerprint(metadata))
+        self.review = AutoReview([self.notice], [str(self.target)])
+        self.mocks = {}
+        for name in ("safety.validate_roots", "safety.validate_plan", "safety.check_symlink_permission", "executor.execute_plan"):
+            patcher = patch(name)
+            self.mocks[name] = patcher.start()
+            self.addCleanup(patcher.stop)
+        self.mocks["executor.execute_plan"].return_value = [{"status": "COMMITTED"}]
+        response = json.dumps([{"file_id": "f_1", "target_id": "t_0001", "target_rel_path": "docs/report.pdf", "reason": "테스트 분류"}])
+        api = patch("classifier._call_llm", return_value=response)
+        self.api = api.start()
+        self.addCleanup(api.stop)
+        self.window = ReviewWindow(self.root, self.review)
+        self.window.withdraw()
+        self.addCleanup(lambda: self.window.destroy() if not self.window.closed else None)
+        for name in ("deiconify", "lift"):
+            patcher = patch.object(self.window, name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.wait(lambda: not self.window.busy)
+        self.window.endpoint.set("https://llm.invalid/v1/chat/completions")
+        self.window.model.set("test-model")
+
+    def wait(self, condition):
+        deadline = time.monotonic() + 4
+        while not condition() and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.01)
+        self.assertTrue(condition())
+
+    def classify(self):
+        self.window.send()
+        self.wait(lambda: not self.window.busy)
+        self.assertEqual(self.window.stage, "review")
+
+    def select_item(self):
+        node = next(iter(self.window.positions))
+        self.window.after_tree.selection_set(node)
+
+    def test_prepared_request_is_visible_and_not_sent_until_click(self):
+        self.assertEqual(self.window.stage, "consent")
+        payload = self.window.payload.get("1.0", "end")
+        self.assertIn("report.pdf", payload)
+        self.assertNotIn(str(self.source), payload)
+        self.assertEqual(json.loads(payload)["excerpts"], [])
+        self.api.assert_not_called()
+        self.classify()
+        self.window.send()
+        self.api.assert_called_once()
+        self.assertEqual(len(self.window.positions), 1)
+        self.select_item()
+        self.window.show_reason()
+        self.assertIn("테스트 분류", self.window.reason.get())
+        self.assertFalse(self.review.plans[0]["items"][0]["approved"])
+        self.mocks["executor.execute_plan"].assert_not_called()
+
+    def test_edit_requires_reapproval_and_final_execution_is_separate(self):
+        self.classify()
+        self.select_item()
+        self.window.approve(True)
+        self.select_item()
+        with patch("auto_preview.simpledialog.askstring", return_value="docs/changed.pdf"):
+            self.window.edit()
+        self.wait(lambda: not self.window.busy)
+        self.assertFalse(self.review.plans[0]["items"][0]["approved"])
+        self.select_item()
+        self.window.approve(True)
+        with patch("auto_preview.messagebox.askyesno", return_value=False):
+            self.window.execute()
+        self.mocks["executor.execute_plan"].assert_not_called()
+        with patch("auto_preview.messagebox.askyesno", return_value=True), patch(
+            "auto_preview.filedialog.askdirectory", return_value=str(self.directory)
+        ):
+            self.window.execute()
+            self.window.execute()
+            self.wait(lambda: not self.window.busy)
+        self.assertEqual(self.window.stage, "done")
+        self.mocks["executor.execute_plan"].assert_called_once()
+        self.assertIn("COMMITTED", self.window.status.get())
+
+    def test_close_before_consent_never_sends_or_executes(self):
+        self.window.close()
+        self.assertTrue(self.review.cancelled.is_set())
+        self.api.assert_not_called()
+        self.mocks["executor.execute_plan"].assert_not_called()
+
+    def test_move_mode_requires_first_warning(self):
+        self.window.mode.set("move")
+        with patch("auto_preview.messagebox.askyesno", return_value=False):
+            self.window.send()
+        self.api.assert_not_called()
+        self.assertEqual(self.window.mode.get(), "symlink")
+
+    def test_unimplemented_safety_is_shown_as_failure(self):
+        self.mocks["safety.validate_roots"].side_effect = NotImplementedError("validate_roots")
+        self.window.send()
+        self.wait(lambda: not self.window.busy)
+        self.assertEqual(self.window.stage, "failed")
+        self.assertIn("아직 구현되지", self.window.status.get())
+        self.api.assert_not_called()
+        self.assertEqual(str(self.window.execute_button.cget("state")), "disabled")
+
+    def test_close_during_llm_wait_discards_response(self):
+        started, release = threading.Event(), threading.Event()
+        response = self.api.return_value
+        def answer(*args, **kwargs):
+            started.set()
+            release.wait(3)
+            return response
+        self.api.side_effect = answer
+        try:
+            self.window.send()
+            self.assertTrue(started.wait(1))
+            self.window.close()
+            self.assertTrue(self.review.cancelled.is_set())
+        finally:
+            release.set()
+        self.mocks["executor.execute_plan"].assert_not_called()
+
+    def test_watch_auto_review_opens_once_and_stopping_invalidates_it(self):
+        watch = WatchWindow(self.root, lambda: ([str(self.source)], [str(self.target)]))
+        watch.withdraw()
+        try:
+            watch.phase = "running"
+            watch.auto_review.set(True)
+            watch.notices.put(self.notice)
+            watch.notices.put(self.notice)
+            with patch("watch_panel.ReviewWindow") as dialog:
+                dialog.return_value.winfo_exists.return_value = True
+                watch.after_cancel(watch.poll_id)
+                watch.poll()
+                watch.after_cancel(watch.poll_id)
+                watch.poll()
+                dialog.assert_called_once()
+                watch.configuration_changed()
+                dialog.return_value.invalidate.assert_called_once()
+                dialog.return_value.winfo_exists.return_value = False
+        finally:
+            watch.close()

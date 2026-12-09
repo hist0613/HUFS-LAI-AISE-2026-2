@@ -205,7 +205,7 @@ def _call_llm(instructions: str, data_json: str, *, endpoint: str, model: str) -
     return content
 
 
-def _request_data(request: LLMRequest) -> dict:
+def request_data(request: LLMRequest) -> dict:
     """검토·전송 동의된 요청에서 분류용 필드만 추려 내부 지시문과 분리한다."""
     selected = _selected_files(request["files"])
     metadata = []
@@ -230,7 +230,7 @@ def _request_data(request: LLMRequest) -> dict:
 
 
 def classify_llm(request: LLMRequest, *, endpoint: str, model: str) -> list[PlanItem]:
-    data = _request_data(request)
+    data = request_data(request)
     if not data["files"]:
         return []
     response = _call_llm(_INSTRUCTIONS, json.dumps(data, ensure_ascii=False), endpoint=endpoint, model=model)
@@ -300,7 +300,7 @@ def parse_target_response(response_json: str, request: MultiTargetRequest) -> di
 def classify_targets(request: MultiTargetRequest, *, endpoint: str, model: str) -> dict[str, list[PlanItem]]:
     """요청별 전송 동의를 받은 후 호출한다. 단일 Source의 파일만 처리한다."""
     targets = _target_specs(request)
-    data = _request_data({"files": request["files"], "output_dirs": [], "excerpts": request["excerpts"]})
+    data = request_data({"files": request["files"], "output_dirs": [], "excerpts": request["excerpts"]})
     if not data["files"]:
         return {}
     del data["output_dirs"]

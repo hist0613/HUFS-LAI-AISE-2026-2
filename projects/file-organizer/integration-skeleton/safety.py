@@ -90,6 +90,7 @@ def _validate_plan(plan: Plan) -> None:
             or type(file["size_bytes"]) is not int
             or file["size_bytes"] < 0
             or not isinstance(file["mtime"], str)
+            or ("mtime_ns" in file and type(file["mtime_ns"]) is not int)
         ):
             raise ValueError("원본 파일 ID, 선택 여부 또는 경로가 잘못되었습니다.")
         files.add(fid)
@@ -120,8 +121,12 @@ def _validate_plan(plan: Plan) -> None:
 
 def check_symlink_permission(output_root: str) -> None:
     root = local_path(output_root)
-    with txf.transaction() as tx, ExitStack() as locks:
-        txf.pin_dirs(root, tx, locks)
-        probe = str(root / (".japa-check-" + uuid4().hex))
-        txf.fs.CreateSymbolicLink(probe, str(root / "probe-target"), Transaction=tx)
-        txf.fs.DeleteFileW(probe, Transaction=tx)
+    with txf.transaction() as tx:
+        created = {}
+        with ExitStack() as locks:
+            txf.pin_dirs(root, tx, locks, create_under=root, created=created)
+            probe = str(root / (".japa-check-" + uuid4().hex))
+            txf.fs.CreateSymbolicLink(probe, str(root / "probe-target"), Transaction=tx)
+            txf.fs.DeleteFileW(probe, Transaction=tx)
+        for directory in reversed(created):
+            txf.fs.RemoveDirectory(directory, Transaction=tx)

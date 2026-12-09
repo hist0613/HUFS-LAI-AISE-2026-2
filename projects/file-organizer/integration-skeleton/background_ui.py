@@ -49,8 +49,11 @@ def _add_startup_button(row: ttk.Frame, status: tk.StringVar) -> None:
 
 class BackgroundUI:
     def __init__(self, root: tk.Tk, session: AppSession | None,
-                 get_watch: Callable[[], WatchWindow | None], *, controls_parent: tk.Misc | None = None) -> None:
+                 get_watch: Callable[[], WatchWindow | None], *, controls_parent: tk.Misc | None = None,
+                 start_background: Callable[[], None] | None = None) -> None:
         self.root, self.session, self.get_watch = root, session, get_watch
+        self.start_background = start_background
+        self.start_pending = False
         self.quitting = False
         self.status = tk.StringVar(root, value="")
         row = ttk.Frame(controls_parent if controls_parent is not None else root)
@@ -113,9 +116,21 @@ class BackgroundUI:
             else:
                 if "quit" in commands:
                     self.quit()
-                elif "show" in commands:
-                    self.show()
+                else:
+                    if "background" in commands:
+                        self.start_pending = True
+                    if "show" in commands:
+                        self.show()
         watch = self.watch()
+        if self.start_pending and not self.quitting and (watch is None or watch.phase != "stopping"):
+            self.start_pending = False
+            if self.start_background is not None:
+                try:
+                    self.start_background()
+                except (OSError, ValueError, RuntimeError) as error:
+                    self.status.set(f"감시 시작 실패: {error}")
+                    self.show()
+            watch = self.watch()
         if self.quitting:
             review = watch.review_window if watch is not None else None
             # 실행 직전 검증도 busy에 포함된다. 실행 스레드를 중간에 끊지 않는다.

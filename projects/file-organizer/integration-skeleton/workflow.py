@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Event
 
 import classifier
+import content
 import planner
 import safety
 import target_request
@@ -29,11 +30,7 @@ def create_plan(
     if action not in ("symlink", "move"):
         raise ValueError("지원하지 않는 실행 방식")
     selected = [file for file in files if file["selected"] is True]
-    # 파일 권한은 로컬 계획의 정보이며 검토·전송한 메타데이터에서 제외한다.
-    reviewed_files = [
-        {key: value for key, value in file.items() if key != "permissions"}
-        for file in selected
-    ]
+    reviewed_files = [content.request_metadata(file) for file in selected]
     if request is None or request["files"] != reviewed_files:
         raise ValueError("전송을 승인한 요청과 현재 선택 파일이 일치해야 합니다")
     items = classifier.classify_llm(request, endpoint=endpoint, model=model)
@@ -81,7 +78,7 @@ def create_target_plans(source_root: str, output_roots: list[str], files: list[S
     groups = classifier.classify_targets(request, endpoint=endpoint, model=model)
     if cancelled is not None and cancelled.is_set():
         raise ValueError("취소된 요청의 응답은 사용하지 않습니다")
-    selected = {file["file_id"]: file for file in current["files"]}
+    selected = {file["file_id"]: file for file in files if file["selected"]}
     plans: list[Plan] = []
     assigned: set[str] = set()
     for target_id, items in groups.items():

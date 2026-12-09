@@ -79,6 +79,14 @@ class ReviewPlanTests(unittest.TestCase):
         for expected in ("p_0001", "->", "문서/변경", "move", "[이름 변경]", "사유"):
             self.assertIn(expected, out)
 
+    def test_loaded_plan_shows_full_roots_and_each_unclassified_file(self):
+        plan = make_plan()
+        plan["items"].pop()
+        with patch("builtins.input", return_value="done"), patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            cli.review_plan(plan)
+        for value in (plan["source_root"], plan["output_root"], "[분류 보류] 사진.jpg"):
+            self.assertIn(value, stdout.getvalue())
+
     def test_approve_disapprove_single_and_all_then_done(self):
         plan = make_plan(approved=True)
         original = copy.deepcopy(plan)

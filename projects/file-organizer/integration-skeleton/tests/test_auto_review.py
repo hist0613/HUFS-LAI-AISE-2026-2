@@ -1,6 +1,8 @@
 """자동 검토 상태와 실행 위임 검증. 안전/실행 담당 모듈과 API는 Mock으로 대체한다."""
 
 import json
+import os
+import string
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -150,6 +152,24 @@ class AutoReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.review.execute(str(self.root))
         execute.assert_called_once()
+
+    @unittest.skipUnless(os.name == "nt", "Windows 복수 드라이브 경로")
+    def test_each_approved_target_uses_a_journal_on_its_volume(self):
+        other = next((Path(f"{letter}:/") for letter in string.ascii_uppercase
+                      if f"{letter}:" != self.root.drive.upper() and Path(f"{letter}:/").is_dir()), None)
+        if other is None:
+            self.skipTest("두 번째 드라이브가 필요합니다")
+        self.classify()
+        self.review.plans[1]["output_root"] = str(other)
+        self.review.approve([(0, 0), (1, 0)], True)
+        directories = {self.root.anchor.casefold(): str(self.root), other.anchor.casefold(): str(other)}
+        with patch("workflow.prepare_review", side_effect=lambda plan: plan):
+            with self.assertRaises(ValueError):
+                self.review.execute(str(self.root))
+            self.mocks["executor.execute_plan"].assert_not_called()
+            self.review.execute(directories)
+        paths = [Path(call.args[1]).parent for call in self.mocks["executor.execute_plan"].call_args_list]
+        self.assertEqual(paths, [self.root, other])
 
     def test_missing_safety_implementation_is_not_bypassed(self):
         self.review.prepare()

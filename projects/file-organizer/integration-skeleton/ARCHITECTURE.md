@@ -35,7 +35,9 @@ GUI/CLI는 파일 이동 알고리즘을 갖지 않는다. LLM도 승인 여부�
 
 ## 공통 데이터
 
-- ScannedFile: file_id, rel_path, name, ext, size_bytes, mtime, selected; permissions는 선택 키.
+- ScannedFile은 file_id, rel_path, name, ext, size_bytes, mtime, selected를 포함한다.
+  로컬 선택 필드인 mtime_ns로 새 스캔의 실행 전 변경 여부를 확인한다. permissions에는 Windows 읽기 전용 속성을 보관한다.
+  두 필드는 서버에 보내지 않는다. 이전 저장 계획은 기록된 mtime 정밀도로 검증한다.
 - PlanItem: plan_id, file_id, action(symlink/move), target_rel_path, reason, approved.
 - Plan: source_root, output_root, files, items. 한 Plan은 한 Source와 한 Target, 한 실행 방식이다.
 - TargetSpec: target_id, name, output_dirs. target_id와 절대 경로의 매핑은 로컬에 보관한다.

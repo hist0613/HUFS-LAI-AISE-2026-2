@@ -7,7 +7,6 @@ import traceback
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import classifier
 import content
@@ -177,6 +176,8 @@ def _validate_review_plan(plan: Any) -> None:
     """review_plan 진입 시 최상위 Plan 구조만 확인한다 (세부 검증은 workflow에 위임)."""
     if not isinstance(plan, dict):
         raise ValueError("정리 계획(Plan)은 dict여야 합니다.")
+    if not all(isinstance(plan.get(key), str) for key in ("source_root", "output_root")):
+        raise ValueError("정리 계획의 원본과 결과 폴더가 필요합니다.")
     for key in ("files", "items"):
         if key not in plan:
             raise ValueError(f"정리 계획(Plan)에 필수 키가 누락되었습니다: {key}")
@@ -212,6 +213,11 @@ def _print_plan_review(plan: Plan) -> None:
     """정리 전후 경로와 이름 변경, 승인 상태를 표 형태로 출력한다."""
     files_by_id = {file["file_id"]: file for file in plan["files"]}
     print("[정리 계획 검토]")
+    print(f"Source  {_sanitize_text(plan['source_root'])}\nTarget  {_sanitize_text(plan['output_root'])}")
+    proposed = {item["file_id"] for item in plan["items"]}
+    for file in plan["files"]:
+        if file["file_id"] not in proposed:
+            print(f"[분류 보류] {_sanitize_text(file['rel_path'])}")
     if any(item["action"] == "move" for item in plan["items"]):
         print("주의: 실제 파일 이동(move) 항목이 포함되어 있습니다.")
     for idx, item in enumerate(plan["items"], 1):
@@ -232,11 +238,11 @@ def review_plan(plan: Plan) -> Plan:
     """미승인 계획 -> 항목별 승인/제외 및 목적지 수정이 반영된 새 계획."""
     _validate_review_plan(plan)
     current = _reset_approvals(plan)
+    _print_plan_review(current)
     if not current["items"]:
         print("검토할 정리 계획 항목이 없습니다.")
         return current
 
-    _print_plan_review(current)
     _print_review_usage()
     while True:
         try:
@@ -306,7 +312,7 @@ def run_plan(path: str, journal_path: str) -> None:
     plan = json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
     def confirm(preview: str) -> bool:
-        print(f"원본: {plan['source_root']}\n결과: {plan['output_root']}")
+        print(f"원본: {_sanitize_text(plan['source_root'])}\n결과: {_sanitize_text(plan['output_root'])}")
         print(f"미리보기 폴더: {preview}")
         if plan["items"][0]["action"] == "move":
             print(executor.MOVE_WARNING)
@@ -355,15 +361,28 @@ def _confirm_move_warning(stage_prompt: str) -> bool:
     return _prompt_yes_no(stage_prompt, default=False)
 
 
+def _excerpt_selection(files: list[ScannedFile]) -> list[str]:
+    by_number = {str(index): file for index, file in enumerate(files, 1) if file["selected"]}
+    selected_ids = [file["file_id"] for file in by_number.values()]
+    for number, file in by_number.items():
+        print(f"{number}. {_sanitize_text(file['rel_path'])} ({_sanitize_text(file['file_id'])})")
+    while True:
+        tokens = input("본문을 읽을 파일 번호 또는 file_id (공백 구분, 엔터=선택 파일 전체): ").split()
+        if not tokens:
+            return selected_ids
+        ids = [by_number[token]["file_id"] if token in by_number else token for token in tokens]
+        if all(file_id in selected_ids for file_id in ids):
+            return list(dict.fromkeys(ids))
+        print("위 목록에 표시된 파일 번호 또는 file_id를 입력해주세요.")
+
+
 def _prepare_llm_request(
     source_root: str, output_root: str, files: list[ScannedFile]
 ) -> LLMRequest | None:
     """허용 시에만 본문을 추출하고 미리보기 동의 후 LLMRequest를 반환한다."""
     excerpts: list[Excerpt] = []
     if _prompt_yes_no("문서 본문 일부를 읽어 LLM에 전달할까요? (y/N): "):
-        selected_ids = [file["file_id"] for file in files if file["selected"]]
-        raw_ids = input("본문을 읽을 file_id (공백 구분, 엔터=전체 선택 파일): ").strip()
-        allowed_ids = raw_ids.split() if raw_ids else selected_ids
+        allowed_ids = _excerpt_selection(files)
         raw_chars = input("파일당 최대 추출 글자 수 (기본 500): ").strip()
         max_chars = int(raw_chars) if raw_chars else 500
         excerpts = content.extract_excerpts(source_root, files, allowed_ids=allowed_ids, max_chars=max_chars)
@@ -390,19 +409,13 @@ def _print_entries(entries: list[JournalEntry]) -> None:
         )
 
 
-def _default_journal_path() -> Path:
-    """실행 기록 경로 미입력 시 사용할 기본 logs/job-YYYYMMDD-HHMMSS.jsonl 경로를 생성한다."""
-    log_dir = Path("logs").resolve()
-    log_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    candidate = log_dir / f"job-{stamp}.jsonl"
-    if candidate.exists():
-        candidate = log_dir / f"job-{stamp}-{uuid4().hex[:6]}.jsonl"
-    return candidate
+def _confirm_reviewed_move(plan: Plan, count: int) -> bool:
+    print(f"Source  {_sanitize_text(plan['source_root'])}\nTarget  {_sanitize_text(plan['output_root'])}")
+    return _confirm_move_warning(f"최종 확인: 승인한 파일 {count}개를 실제 이동할까요? (y/N): ")
 
 
 def _execute_reviewed_plan(reviewed: Plan) -> None:
-    """검토 완료된 계획의 승인 항목을 실행하고 부분 실행 예외를 안내한다."""
+    """검토 완료된 계획의 승인 항목을 한 트랜잭션으로 실행한다."""
     approved_items = [item for item in reviewed["items"] if item["approved"]]
     if not approved_items:
         print("승인된 항목이 없어 실행하지 않습니다.")
@@ -412,23 +425,22 @@ def _execute_reviewed_plan(reviewed: Plan) -> None:
     if action == "symlink":
         safety.check_symlink_permission(reviewed["output_root"])
     elif action == "move":
-        if not _confirm_move_warning("최종 확인: 실제 이동을 실행할까요? (y/N): "):
+        if not _confirm_reviewed_move(reviewed, len(approved_items)):
             print("실행이 취소되었습니다.")
             return
         move_confirmed = True
 
-    raw_journal = input("실행 기록(JSONL) 저장 경로 (엔터=logs/ 자동 저장): ").strip()
+    raw_journal = input("실행 기록(JSONL) 저장 경로 (엔터=결과 폴더 또는 가장 가까운 상위 폴더): ").strip()
     if raw_journal:
         journal_path = str(Path(raw_journal).resolve())
     else:
-        journal_path = str(_default_journal_path())
+        journal_path = executor.default_journal_path(reviewed["output_root"])
         print(f"실행 기록 자동 저장 경로: {journal_path}")
     try:
         entries = executor.execute_plan(reviewed, journal_path, move_confirmed=move_confirmed)
     except (ValueError, OSError) as error:
         print(f"실행 중 오류 발생: {error}")
-        print(f"예외 전까지 일부 작업이 수행되었을 수 있습니다. 기록 경로: {journal_path}")
-        print("중단 지점 재개(resume_job), 되돌리기(rollback_job) 또는 재검토를 진행하세요.")
+        print(f"이 계획의 변경과 기록은 함께 커밋됩니다. 실행 기록 경로: {journal_path}")
         return
     _print_entries(entries)
 
@@ -541,12 +553,13 @@ def _handle_resume() -> None:
         return
     print("커밋 기록이 없습니다. 실행할 계획을 다시 검토하고 승인하세요.")
     reviewed = review_plan(workflow.prepare_review(loaded))
-    if not any(item["approved"] for item in reviewed["items"]):
+    approved_items = [item for item in reviewed["items"] if item["approved"]]
+    if not approved_items:
         print("승인된 항목이 없어 실행하지 않습니다.")
         return
     move_confirmed = False
-    if any(item["action"] == "move" for item in reviewed["items"]):
-        if not _confirm_move_warning("중단된 move 작업을 재개할까요? (y/N): "):
+    if approved_items[0]["action"] == "move":
+        if not _confirm_reviewed_move(reviewed, len(approved_items)):
             print("재개가 취소되었습니다.")
             return
         move_confirmed = True
@@ -554,7 +567,7 @@ def _handle_resume() -> None:
         _print_entries(executor.resume_job(reviewed, journal_path, move_confirmed=move_confirmed))
     except (ValueError, OSError) as error:
         print(f"재개 중 오류 발생: {error}")
-        print(f"일부 작업이 수행되었을 수 있습니다. 기록 경로: {journal_path} (rollback_job으로 원복 가능)")
+        print(f"이 계획의 변경과 기록은 함께 커밋됩니다. 실행 기록 경로: {journal_path}")
 
 
 def _handle_history_and_rollback() -> None:

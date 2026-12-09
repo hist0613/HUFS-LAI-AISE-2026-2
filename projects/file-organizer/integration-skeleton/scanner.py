@@ -13,6 +13,23 @@ _LOG = logging.getLogger(__name__)
 _EXCLUDED_ATTRIBUTES = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM | stat.FILE_ATTRIBUTE_REPARSE_POINT
 
 
+def parse_scan_boundary(value: str) -> date | datetime:
+    """현지 날짜 또는 초 단위 UTC 시각을 화면에 안내한 형식으로 해석한다."""
+    message = "현지 날짜 YYYY-MM-DD 또는 UTC 시각 YYYY-MM-DDTHH:MM:SSZ 형식을 사용해주세요."
+    try:
+        if value.endswith("Z"):
+            timestamp = datetime.fromisoformat(value)
+            if timestamp.isoformat(timespec="seconds").removesuffix("+00:00") + "Z" == value:
+                return timestamp
+        else:
+            day = date.fromisoformat(value)
+            if day.isoformat() == value:
+                return day
+    except ValueError as error:
+        raise ValueError(message) from error
+    raise ValueError(message)
+
+
 def _excluded_path(path: str) -> Path:
     if (
         "\\" in path
@@ -142,6 +159,7 @@ def scan_files(
                     ext=extension,
                     size_bytes=metadata.st_size,
                     mtime=mtime.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                    mtime_ns=metadata.st_mtime_ns,
                     selected=False,
                 )
                 if os.name == "nt":
@@ -183,5 +201,6 @@ def inspect_event_file(source_root: str, file_path: str, *, recursive: bool = Fa
     mtime = datetime.fromtimestamp(metadata.st_mtime, timezone.utc)
     file: ScannedFile = {"file_id": "", "rel_path": relative.as_posix(), "name": path.name,
                          "ext": path.suffix.lower(), "size_bytes": metadata.st_size,
-                         "mtime": mtime.isoformat(timespec="seconds").replace("+00:00", "Z"), "selected": False}
+                         "mtime": mtime.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                         "mtime_ns": metadata.st_mtime_ns, "selected": False}
     return file, metadata

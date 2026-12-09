@@ -222,9 +222,10 @@ class ContentTests(unittest.TestCase):
             selected = select_files(files)
         excerpts = extract_excerpts(str(self.root), selected, allowed_ids=[files[0]["file_id"]], max_chars=3)
         request = build_llm_request(selected, str(self.root / "new-output"), excerpts)
-        metadata = {key: value for key, value in files[0].items() if key != "permissions"}
+        metadata = {key: value for key, value in files[0].items() if key not in ("permissions", "mtime_ns")}
         self.assertEqual(request["files"], [{**metadata, "selected": True}])
         self.assertNotIn("permissions", request["files"][0])
+        self.assertNotIn("mtime_ns", request["files"][0])
         self.assertEqual(request["excerpts"], [{"file_id": files[0]["file_id"], "text": "inc", "error": None}])
 
     def test_directory_links_are_neither_read_nor_listed_in_request(self):

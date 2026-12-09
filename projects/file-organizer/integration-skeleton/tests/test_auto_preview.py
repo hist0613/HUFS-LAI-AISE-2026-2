@@ -7,7 +7,7 @@ import tkinter as tk
 import unittest
 
 import pytest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -149,6 +149,65 @@ class AutoPreviewTests(unittest.TestCase):
         self.assertEqual(self.window.stage, "done")
         self.mocks["executor.execute_plan"].assert_called_once()
         self.assertIn("COMMITTED", self.window.status.get())
+
+    def test_main_window_undo_updates_review_without_republishing(self):
+        committed = dict(output_root=str(self.target), journal_path=str(self.directory / "job.jsonl"),
+                         job_id="job", status="COMMITTED", entries=[], message="")
+        self.review.results = [committed]
+        self.window.render_results()
+        self.window.results_tree.selection_set("0")
+        self.window.buttons()
+        self.assertEqual(str(self.window.rollback_button.cget("state")), "normal")
+        updates = []
+        self.window.on_results = updates.append
+        self.window.sync_results([{**committed, "status": "ROLLED_BACK"}])
+        self.assertEqual(self.review.results[0]["status"], "ROLLED_BACK")
+        self.assertEqual(self.window.results_tree.item("0", "values")[1], "되돌림")
+        self.assertEqual(str(self.window.rollback_button.cget("state")), "disabled")
+        self.assertEqual(updates, [])
+
+    def test_watch_row_tracks_consent_and_completed_classification(self):
+        watch = WatchWindow(self.root, lambda: ([str(self.source)], [str(self.target)]))
+        watch.withdraw()
+        try:
+            watch.phase = "running"
+            watch.auto_review.set(True)
+            watch.notices.put(self.notice)
+            self.wait(lambda: watch.review_window is not None and watch.review_window.stage == "consent")
+            row, = watch.tree.get_children()
+            self.assertIn("미전송", watch.tree.item(row, "values")[2])
+            watch.review_window.send()
+            self.assertIn("전송 동의", watch.tree.item(row, "values")[2])
+            self.wait(lambda: watch.review_window.stage == "review")
+            self.assertEqual(watch.tree.item(row, "values")[2], "전송·분류 완료")
+            previous = watch.review_window
+            path = self.source / self.notice.rel_path
+            path.write_bytes(b"updated document")
+            file, metadata = inspect_event_file(str(self.source), str(path))
+            file.update(file_id=self.notice.file["file_id"], selected=True)
+            updated = WatchNotice("ready", str(self.source), path.name, file, signature=fingerprint(metadata))
+            watch.notices.put(WatchNotice("invalidated", str(self.source), path.name, message="파일 변경"))
+            watch.notices.put(updated)
+            self.wait(lambda: watch.review_window is not previous and watch.review_window.stage == "consent")
+            self.assertIn("미전송", watch.tree.item(row, "values")[2])
+            self.api.assert_called_once()
+        finally:
+            watch.close()
+
+    def test_journal_dialog_collects_every_approved_volume_before_execution(self):
+        self.classify()
+        item = {**self.review.plans[0]["items"][0], "approved": True}
+        self.review.plans = [{"items": [item], "output_root": root}
+                             for root in ("C:/one", "C:/two", "D:/three")]
+        with patch("auto_preview.Path", PureWindowsPath), patch("auto_preview.messagebox.askyesno", return_value=True), patch(
+            "auto_preview.filedialog.askdirectory", side_effect=["C:/logs", "", "C:/logs", "D:/logs"]
+        ) as choose, patch.object(self.window, "submit") as submit:
+            self.window.execute()
+            submit.assert_not_called()
+            self.window.execute()
+            operation = submit.call_args.args[1]
+            self.assertEqual(operation.args, ({"c:\\": "C:/logs", "d:\\": "D:/logs"},))
+            self.assertEqual(choose.call_count, 4)
 
     def test_close_before_consent_never_sends_or_executes(self):
         self.window.close()

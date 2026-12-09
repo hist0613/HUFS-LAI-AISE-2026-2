@@ -135,7 +135,7 @@ def test_main_reuses_existing_session_without_launching_gui(tmp_path):
     session = AppSession(tmp_path)
     assert session.acquire()
     try:
-        for option, expected in [("--gui", ["show"]), ("--background", []), ("--stop-background", ["quit"])]:
+        for option, expected in [("--gui", ["show"]), ("--background", ["background"]), ("--stop-background", ["quit"])]:
             with patch("sys.argv", ["main.py", option]), patch("app_session.AppSession", side_effect=lambda: AppSession(tmp_path)), patch("gui.launch") as launch:
                 assert main.main() == 0
                 launch.assert_not_called()
@@ -166,6 +166,37 @@ def test_background_launch_loads_config_and_enables_review(tk_root, tmp_path):
             gui.launch(background=True)
     finally:
         root.destroy()
+
+
+def test_background_command_starts_watch_in_existing_idle_gui(tk_root, tmp_path):
+    import folder_config
+    import gui
+    source, target = tmp_path / "input", tmp_path / "output"
+    source.mkdir()
+    target.mkdir()
+    config = tmp_path / "folders.json"
+    folder_config.save_folder_lists([str(source)], [str(target)], path=config)
+    session = AppSession(tmp_path / "session")
+    assert session.acquire()
+    root = tk.Toplevel(tk_root)
+
+    def run():
+        session.send("background")
+        pump(root, lambda: any(isinstance(w, WatchWindow) and w.phase == "running"
+                               for w in root.winfo_children()))
+        watch, = (w for w in root.winfo_children() if isinstance(w, WatchWindow))
+        assert watch.configuration() == ([str(source)], [str(target)])
+        watch.stop()
+        pump(root, lambda: watch.phase == "stopped")
+
+    try:
+        with patch("gui.tk.Tk", return_value=root), patch.object(root, "mainloop", side_effect=run), patch(
+            "folder_config.config_path", return_value=config
+        ):
+            gui.launch(session=session)
+    finally:
+        root.destroy()
+        session.close()
 
 
 def test_missing_background_settings_opens_window(tk_root, tmp_path):

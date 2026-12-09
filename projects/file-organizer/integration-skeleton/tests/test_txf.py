@@ -9,6 +9,7 @@ from pathlib import Path
 import executor
 import journal
 import safety
+import scanner
 
 
 class PathRules(unittest.TestCase):
@@ -55,6 +56,32 @@ class WindowsTxF(unittest.TestCase):
         self.assertEqual(len(self.execute()), 1)
         self.assertTrue((self.src / "b").is_file())
         self.assertEqual(len(executor.rollback_job(self.log)), 1)
+
+    def test_changed_scanned_file_in_same_second_aborts_move(self):
+        path = self.src / "a"
+        stamp = 1_800_000_000_100_000_000
+        os.utime(path, ns=(stamp, stamp))
+        files = scanner.scan_files(str(self.src))
+        for item, file in zip(self.plan["items"], files):
+            item["file_id"] = file["file_id"]
+            file["selected"] = True
+        self.plan["files"] = files
+        path.write_bytes(b"x")
+        os.utime(path, ns=(stamp + 100, stamp + 100))
+        with self.assertRaisesRegex(ValueError, "변경"):
+            self.execute()
+        self.assertEqual(path.read_bytes(), b"x")
+        self.assertTrue((self.src / "b").exists())
+        self.assertFalse(self.out.exists())
+        self.assertFalse(Path(self.log).exists())
+
+    def test_missing_target_symlink_probe_is_transient(self):
+        try:
+            safety.check_symlink_permission(str(self.out))
+        except OSError as error:
+            # 권한이 없는 토큰도 새 Target 권한 검사까지 도달해야 한다.
+            self.assertEqual(error.winerror, 1314)
+        self.assertFalse(self.out.exists())
 
     def test_move_undo_and_resume(self):
         self.assertEqual(len(self.execute()), 2)
@@ -224,6 +251,47 @@ executor.execute_plan(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2], mo
         result = subprocess.run([*cmd, "--undo", self.log], encoding="utf-8", capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.src / "a").exists())
+
+    def test_cli_symlink_approved_subset_and_undo(self):
+        import subprocess
+        import sys
+        import planner
+
+        self.need_symlink()
+        for item in self.plan["items"]:
+            item["action"] = "symlink"
+        document = self.base / "links.json"
+        planner.save_plan(self.plan, str(document))
+        command = [sys.executable, "-X", "utf8", str(Path(executor.__file__).with_name("main.py")),
+                   "--cli", str(self.src), str(self.out)]
+
+        def run_menu(*answers):
+            result = subprocess.run(command, input="\n".join(answers) + "\n", encoding="utf-8",
+                                    capture_output=True, timeout=30, cwd=self.base)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+        output = run_menu("2", str(document), "a 1", "done", self.log, "q")
+        self.assertIn("COMMITTED", output)
+        link = self.out / "sub" / "a"
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(link.samefile(self.src / "a"))
+        self.assertEqual(link.read_bytes(), b"a")
+        self.assertFalse(os.path.lexists(self.out / "sub" / "b"))
+        self.assertEqual([p.read_bytes() for p in (self.src / "a", self.src / "b")], [b"a", b"b"])
+        entries = journal.read_entries(self.log)
+        self.assertEqual([(e["file_id"], e["action"], e["status"]) for e in entries],
+                         [("a", "symlink", "COMMITTED")])
+        self.assertEqual(Path(entries[0]["src_abs_path"]), self.src / "a")
+        self.assertEqual(Path(entries[0]["dst_abs_path"]), link)
+
+        output = run_menu("4", self.log, "y", "q")
+        self.assertIn("ROLLED_BACK", output)
+        self.assertFalse(os.path.lexists(link))
+        self.assertFalse(self.out.exists())
+        self.assertEqual([p.read_bytes() for p in (self.src / "a", self.src / "b")], [b"a", b"b"])
+        self.assertEqual([(e["file_id"], e["status"]) for e in journal.read_entries(self.log)],
+                         [("a", "COMMITTED"), ("a", "ROLLED_BACK")])
 
     def test_junction_parent_rejected(self):
         import subprocess

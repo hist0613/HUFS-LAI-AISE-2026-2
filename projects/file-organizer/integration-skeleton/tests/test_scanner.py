@@ -49,6 +49,7 @@ class ScannerTests(unittest.TestCase):
                 "ext": ".pdf",
                 "size_bytes": 3,
                 "mtime": "1970-01-01T00:00:00Z",
+                "mtime_ns": 0,
                 "selected": False,
                 **expected_permission_fields,
             },

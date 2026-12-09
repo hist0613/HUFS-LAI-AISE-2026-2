@@ -60,6 +60,11 @@ def get_state() -> dict[str, Any]:
     return _STATE
 
 
+def _confirm_move(message: str = executor.MOVE_WARNING) -> bool:
+    callback = _STATE["confirm_callback"]
+    return bool(callback and callback(message))
+
+
 def configure_options(
     *,
     max_depth: int | None = None,
@@ -83,10 +88,8 @@ def configure_options(
         _STATE["journal_path"] = journal_path
 
     chosen_action: Action = action
-    if action == "move":
-        cb = _STATE["confirm_callback"]
-        if cb is None or not cb(executor.MOVE_WARNING):
-            chosen_action = "symlink"
+    if action == "move" and not _confirm_move():
+        chosen_action = "symlink"
 
     _STATE["max_depth"] = max_depth
     _STATE["exclude_dirs"] = tuple(exclude_dirs)
@@ -229,6 +232,33 @@ def execution_error(plan: Plan) -> str:
     return ""
 
 
+def _current_action() -> Action:
+    plan: Plan | None = _STATE["plan"]
+    return plan["items"][0]["action"] if plan and plan["items"] else _STATE["action"]
+
+
+def _select_execution_action(action: Action) -> None:
+    if action == _current_action():
+        return
+    if action == "move" and not _confirm_move():
+        _STATE["last_notice"] = "원본 파일 이동 선택을 취소했습니다."
+        return
+
+    plan: Plan | None = _STATE["plan"]
+    if plan and plan["items"]:
+        prepared = workflow.prepare_review({
+            **plan, "items": [{**item, "action": action} for item in plan["items"]],
+        })
+        error = execution_error(prepared)
+        _STATE["plan"] = prepared
+        _STATE["execution_error"] = error
+        _STATE["last_notice"] = (f"실행 불가 · {error}" if error else
+                                 "실행 방식을 변경했습니다. 목적지를 확인하고 실행할 파일을 다시 승인하세요.")
+    else:
+        _STATE["last_notice"] = "실행 방식을 변경했습니다. 계획을 미리보려면 파일을 선택하세요."
+    _STATE["action"] = action
+
+
 def record_execution_results(results: list[ExecutionResult]) -> None:
     """자동 검토 창이 닫혀도 이번 세션의 Target별 기록 경로를 유지한다."""
     jobs = {job["journal_path"]: job for job in _STATE["jobs"]}
@@ -307,8 +337,12 @@ def on_execute(*, new_journal: bool = False) -> None:
     if action == "symlink":
         safety.check_symlink_permission(plan["output_root"])
     elif action == "move":
-        cb = _STATE["confirm_callback"]
-        if cb is None or not cb(executor.MOVE_WARNING):
+        warning = (
+            f"승인한 파일 {len(approved_items)}개를 실제 이동할까요?\n"
+            f"Source  {plan['source_root']}\nTarget  {plan['output_root']}\n\n"
+            f"{executor.MOVE_WARNING}"
+        )
+        if not _confirm_move(warning):
             _STATE["last_notice"] = "실제 이동(move) 최종 확인이 취소되었습니다."
             return
         move_confirmed = True
@@ -415,12 +449,14 @@ def _connect_live_gui(
         ),
     )
     drag_start: tuple[str, int, int] | None = None
+    action_var = tk.StringVar(root, value=_current_action())
 
     def clear(tree: ttk.Treeview) -> None:
         for row in tree.get_children():
             tree.delete(row)
 
     def refresh(*, keep_after_selection: bool = False) -> None:
+        action_var.set(_current_action())
         selected_history = history.selection()
         selected_after = after.selection() if keep_after_selection else ()
         focused_after = after.focus() if keep_after_selection else ""
@@ -476,6 +512,20 @@ def _connect_live_gui(
             any(item["approved"] for item in plan["items"]) and not _STATE["execution_error"] else "disabled")
         if _STATE["last_notice"]:
             status_var.set(_STATE["last_notice"])
+
+    def choose_action(action: Action) -> None:
+        try:
+            _select_execution_action(action)
+        finally:
+            refresh(keep_after_selection=True)
+
+    action_options = ttk.Frame(after.master)
+    action_options.pack(fill="x", before=after, padx=4, pady=4)
+    ttk.Label(action_options, text="실행 방식").pack(side="left", padx=(0, 8))
+    ttk.Radiobutton(action_options, text="심링크 만들기", value="symlink", variable=action_var,
+                    command=lambda: invoke(lambda: choose_action("symlink"))).pack(side="left")
+    ttk.Radiobutton(action_options, text="원본 파일 이동", value="move", variable=action_var,
+                    command=lambda: invoke(lambda: choose_action("move"))).pack(side="left", padx=(8, 0))
 
     def on_files_double_click(event: tk.Event[Any]) -> None:
         row = files_view.identify_row(event.y)

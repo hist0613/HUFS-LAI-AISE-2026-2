@@ -281,11 +281,6 @@ def review_plan(plan: Plan) -> Plan:
         else:
             _print_review_usage()
 
-    스캔/선택 → 규칙 또는 동의한 LLM 요청 → 계획 → 검토 → 실행.
-    계획 저장/불러오기, 기록 기반 재개/되돌리기도 같은 핵심 함수를 호출한다.
-    """
-    raise NotImplementedError("TODO: CLI 전체 흐름 연결")
-
 
 def run_plan(path: str, journal_path: str) -> None:
     """기존 분류기 없이 Plan JSON의 제안 목록을 미리보고 한 번 승인한다."""

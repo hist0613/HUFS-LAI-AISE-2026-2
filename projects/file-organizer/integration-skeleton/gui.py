@@ -16,7 +16,7 @@ def on_scan(source_root: str) -> None:
 def on_preview(source_root: str, output_root: str) -> None:
     """두 절대 루트 -> 미승인 계획과 전후 트리 표시. TODO: workflow.create_plan.
 
-    TODO: 규칙 입력, rules/llm/hybrid 및 symlink/move 선택, 본문 읽기 허용.
+    TODO: LLM 요청 준비, symlink/move 선택, 본문 읽기 허용.
     content.build_llm_request 결과를 전송 전에 보여주고 동의받는다.
     경로 수정은 workflow.prepare_review 재호출; 확정 경로에만 항목별 승인.
     move 선택 시 MOVE_WARNING 확인. 계획 저장/불러오기 버튼도 이 화면에 연결.

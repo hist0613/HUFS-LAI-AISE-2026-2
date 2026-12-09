@@ -28,7 +28,12 @@ def create_plan(
     if action not in ("symlink", "move"):
         raise ValueError("지원하지 않는 실행 방식")
     selected = [file for file in files if file["selected"] is True]
-    if request is None or request["files"] != selected:
+    # 파일 권한은 로컬 계획의 정보이며 검토·전송한 메타데이터에서 제외한다.
+    reviewed_files = [
+        {key: value for key, value in file.items() if key != "permissions"}
+        for file in selected
+    ]
+    if request is None or request["files"] != reviewed_files:
         raise ValueError("전송을 승인한 요청과 현재 선택 파일이 일치해야 합니다")
     items = classifier.classify_llm(request, endpoint=endpoint, model=model)
     plan: Plan = {

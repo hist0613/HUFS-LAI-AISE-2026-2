@@ -102,6 +102,8 @@ def configure_options(
 import folder_config
 from folder_settings import FolderSettings
 from watch_panel import WatchWindow
+from app_session import AppSession
+from background_ui import BackgroundUI
 
 
 def on_scan(source_root: str) -> None:
@@ -483,10 +485,18 @@ def _connect_live_gui(
 
 
 def launch(
-    *, demo: bool = False, source_root: str = "", output_root: str = "", auto_scan: bool = False
+    *,
+    demo: bool = False,
+    background: bool = False,
+    session: AppSession | None = None,
+    source_root: str = "",
+    output_root: str = "",
+    auto_scan: bool = False,
 ) -> None:
-    """최소 화면 실행. demo=False에서는 폴더 선택/트리/드래그앤드랍 이벤트를 연결한다."""
+    """GUI 이벤트를 연결하고 백그라운드 감시 및 세션 옵션을 지원한다."""
     root = tk.Tk()
+    if background:
+        root.withdraw()
     root.title("자동 파일 정리 — " + ("MOCK 데모 (실제 작업 없음)" if demo else "통합 스켈레톤"))
     root.geometry("900x600")
     source, output = tk.StringVar(value=source_root), tk.StringVar(value=output_root)
@@ -562,14 +572,35 @@ def launch(
         def open_watch() -> None:
             nonlocal watch_window
             if watch_window is not None and watch_window.winfo_exists():
+                watch_window.deiconify()
                 watch_window.lift()
                 return
             watch_window = WatchWindow(root, lambda: (configured_sources[:], configured_targets[:]))
+            watch_window.protocol("WM_DELETE_WINDOW", watch_window.withdraw)
 
         ttk.Button(root, text="신규 파일 감시", command=open_watch).pack(anchor="w", padx=10, pady=5)
         ttk.Button(root, text="기본 폴더 설정 · 트리에서 선택", command=open_settings).pack(anchor="w", padx=10, pady=5)
         ttk.Label(root, textvariable=summary).pack(anchor="w", padx=10)
-        root.after_idle(lambda: invoke(restore_folders))
+        background_ui = BackgroundUI(root, session, lambda: watch_window)
+
+        def initialize() -> None:
+            try:
+                restore_folders()
+                if background:
+                    if not configured_sources or not configured_targets:
+                        raise ValueError("기본 Source와 Target을 먼저 저장하세요.")
+                    open_watch()
+                    watch_window.auto_review.set(True)
+                    watch_window.start()
+                    watch_window.withdraw()
+            except (ValueError, OSError, RuntimeError) as error:
+                background_ui.show()
+                if background:
+                    messagebox.showerror("감시 설정 확인", str(error), parent=root)
+                else:
+                    messagebox.showinfo("처리 안내", str(error), parent=root)
+
+        root.after_idle(initialize)
 
     toolbar = ttk.Frame(root)
     toolbar.pack(fill="x", padx=10)

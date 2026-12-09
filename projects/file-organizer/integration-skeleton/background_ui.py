@@ -1,12 +1,50 @@
 """Tk 메인 루프를 유지하면서 창 숨기기와 감시 종료를 분리한다."""
 
+import sys
 import tkinter as tk
 from collections.abc import Callable
+from pathlib import Path
+from subprocess import list2cmdline
 from tkinter import ttk
 
 from app_session import AppSession
 from watch_panel import WatchWindow
 from ui_tooltip import Tooltip
+
+
+def _add_startup_button(row: ttk.Frame, status: tk.StringVar) -> None:
+    import winreg
+
+    path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    name = "JAPA File Organizer"
+    enabled = tk.BooleanVar(row)
+
+    def toggle() -> None:
+        try:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as key:
+                if enabled.get():
+                    command = list2cmdline([sys.executable, Path(__file__).resolve().with_name("main.py"), "--gui"])
+                    winreg.SetValueEx(key, name, 0, winreg.REG_SZ, command)
+                else:
+                    try:
+                        winreg.DeleteValue(key, name)
+                    except FileNotFoundError:
+                        pass
+        except OSError as error:
+            enabled.set(not enabled.get())
+            status.set(f"자동 실행 설정을 변경하지 못했습니다: {error}")
+
+    button = ttk.Checkbutton(row, text="Windows 로그인 시 자동 실행", variable=enabled, command=toggle)
+    button.pack(side="left", padx=5)
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+            winreg.QueryValueEx(key, name)
+            enabled.set(True)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        button.state(["disabled"])
+        status.set(f"자동 실행 설정을 읽지 못했습니다: {error}")
 
 
 class BackgroundUI:
@@ -23,6 +61,8 @@ class BackgroundUI:
         quit_button = ttk.Button(row, text="완전 종료", command=self.quit)
         quit_button.pack(side="left", padx=5)
         Tooltip(quit_button, "프로그램 완전 종료를 클릭하면 감시도 종료됩니다. 감시를 원한다면 ‘창 숨기기 · 감시 유지’를 클릭하세요.")
+        if sys.platform == "win32":
+            _add_startup_button(row, self.status)
         ttk.Label(row, textvariable=self.status).pack(side="left")
         root.protocol("WM_DELETE_WINDOW", self.close_window)
         self.poll_id = root.after(200, self.poll)

@@ -39,7 +39,7 @@ class FolderSettingsTests(unittest.TestCase):
         config_patch.start()
         self.addCleanup(config_patch.stop)
         self.saved = Mock()
-        self.window = FolderSettings(self.root, "", "", self.saved)
+        self.window = FolderSettings(self.root, [], [], self.saved)
         self.window.withdraw()
         self.addCleanup(lambda: self.window.close() if not self.window.closed else None)
 
@@ -69,21 +69,21 @@ class FolderSettingsTests(unittest.TestCase):
             self.window.expand()
             self.pump_until(lambda: child in self.window.loaded)
             self.assertEqual(listing.call_count, 2)
-        self.window.output.set(str(self.target))
+        self.window.output.insert("end", str(self.target))
         self.window.save()
-        config = folder_config.load_config()
-        self.assertEqual(config["source_root"], str((self.source / "nested").resolve()))
-        self.saved.assert_called_once_with(config["source_root"], str(self.target.resolve()))
+        config = folder_config.load_folder_lists()
+        self.assertEqual(config["source_roots"], [str((self.source / "nested").resolve())])
+        self.saved.assert_called_once_with(config["source_roots"], [str(self.target.resolve())])
         self.assertTrue(self.window.closed)
 
     def test_invalid_save_and_cancel_do_not_persist(self):
-        self.window.source.set(str(self.source))
-        self.window.output.set(str(self.source))
+        self.window.source.insert("end", str(self.source))
+        self.window.output.insert("end", str(self.source))
         self.window.save()
         self.assertIn("실패", self.window.status.get())
         self.assertFalse(self.config_path.exists())
         self.saved.assert_not_called()
-        self.window.output.set(str(self.target))
+        self.window.output.insert("end", str(self.target))
         self.window.close()
         self.assertFalse(self.config_path.exists())
 
@@ -95,7 +95,7 @@ class FolderSettingsTests(unittest.TestCase):
         with patch("folder_settings.messagebox.askyesno", return_value=True):
             self.window.reset()
         self.assertFalse(self.config_path.exists())
-        self.saved.assert_called_once_with("", "")
+        self.saved.assert_called_once_with([], [])
         self.assertTrue(self.source.is_dir() and self.target.is_dir())
 
     def test_listing_failure_can_be_retried(self):
@@ -140,7 +140,7 @@ class FolderSettingsTests(unittest.TestCase):
         folder_config.save_config(str(self.source), str(self.target))
         self.window.close()
         with patch("gui.tk.Tk", return_value=self.root), patch.object(self.root, "mainloop"), patch(
-            "folder_config.load_config", wraps=folder_config.load_config
+            "folder_config.load_folder_lists", wraps=folder_config.load_folder_lists
         ) as load:
             gui.launch()
             self.root.update()
@@ -156,7 +156,7 @@ class FolderSettingsTests(unittest.TestCase):
             dialog.assert_called_once()
             dialog.return_value.lift.assert_called_once()
         with patch("gui.tk.Tk", return_value=self.root), patch.object(self.root, "mainloop"), patch(
-            "folder_config.load_config", side_effect=AssertionError("demo config I/O")
+            "folder_config.load_folder_lists", side_effect=AssertionError("demo config I/O")
         ), patch("demo.connect_gui"):
             gui.launch(demo=True)
             self.root.update()
@@ -171,3 +171,29 @@ class FolderSettingsTests(unittest.TestCase):
             self.root.update()
         report.assert_called_once()
         self.assertEqual(self.config_path.read_text(encoding="utf-8"), "broken")
+
+    def test_multiple_lists_add_remove_and_reopen(self):
+        second_source = self.directory / "kakao"
+        second_source.mkdir()
+        nested_target = self.target / "2026-2"
+        nested_target.mkdir()
+        for path in (self.source, second_source):
+            self.window.set_root(path)
+            self.window.assign(self.window.source)
+            self.window.assign(self.window.source)
+        self.assertEqual(self.window.source.size(), 2)
+        for path in (self.target, nested_target):
+            self.window.set_root(path)
+            self.window.assign(self.window.output)
+        self.window.source.selection_set(1)
+        self.window.remove(self.window.source)
+        self.assertEqual(self.window.source.size(), 1)
+        self.window.source.insert("end", str(second_source))
+        self.window.save()
+        config = folder_config.load_folder_lists()
+        self.assertEqual(config["source_roots"], [str(self.source.resolve()), str(second_source.resolve())])
+        self.assertEqual(config["output_roots"], [str(self.target.resolve()), str(nested_target.resolve())])
+        self.window = FolderSettings(self.root, config["source_roots"], config["output_roots"], self.saved)
+        self.window.withdraw()
+        self.assertEqual(self.window.source.get(0, "end"), tuple(config["source_roots"]))
+        self.assertEqual(self.window.output.get(0, "end"), tuple(config["output_roots"]))

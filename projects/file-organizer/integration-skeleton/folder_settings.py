@@ -45,15 +45,18 @@ def browse_worker(jobs: queue.Queue, results: queue.Queue, stopped: threading.Ev
 
 
 class FolderSettings(tk.Toplevel):
-    def __init__(self, parent: tk.Misc, source: str, output: str,
-                 on_saved: Callable[[str, str], None]) -> None:
+    def __init__(self, parent: tk.Misc, source: list[str], output: list[str],
+                 on_saved: Callable[[list[str], list[str]], None]) -> None:
         super().__init__(parent)
         self.title("기본 Source / Target 폴더 설정")
-        self.geometry("720x540")
+        self.geometry("820x680")
         self.transient(parent)
         self.on_saved = on_saved
-        self.source = tk.StringVar(self, value=source)
-        self.output = tk.StringVar(self, value=output)
+        self.source = tk.Listbox(self, height=3, exportselection=False)
+        self.output = tk.Listbox(self, height=3, exportselection=False)
+        for box, paths in ((self.source, source), (self.output, output)):
+            for path in paths:
+                box.insert("end", path)
         self.status = tk.StringVar(self, value="탐색 시작 폴더를 선택한 뒤 하위 폴더를 펼치세요.")
         self.paths: dict[str, Path] = {}
         self.loaded: set[str] = set()
@@ -74,13 +77,15 @@ class FolderSettings(tk.Toplevel):
         self.tree.bind("<<TreeviewOpen>>", self.expand)
         choices = ttk.Frame(self)
         choices.pack(fill="x", padx=10, pady=6)
-        for label, variable in (("Source", self.source), ("Target", self.output)):
-            ttk.Button(choices, text=f"선택 폴더를 {label}로 지정",
-                       command=lambda value=variable: self.assign(value)).pack(side="left")
+        for label, box in (("Source", self.source), ("Target", self.output)):
+            ttk.Button(choices, text=f"선택 폴더를 {label}에 추가",
+                       command=lambda value=box: self.assign(value)).pack(side="left")
             row = ttk.Frame(self)
             row.pack(fill="x", padx=10, pady=3)
-            ttk.Label(row, text=label, width=8).pack(side="left")
-            ttk.Entry(row, textvariable=variable, state="readonly").pack(fill="x", expand=True)
+            ttk.Label(row, text=f"{label} 목록").pack(side="left")
+            ttk.Button(row, text="선택 항목 삭제", command=lambda value=box: self.remove(value)).pack(side="right")
+            box.pack(fill="x", padx=10)
+        ttk.Label(self, text="각 Source의 파일을 모든 Target 후보 중에서 분류합니다.").pack()
         ttk.Label(self, textvariable=self.status, wraplength=680).pack(fill="x", padx=10, pady=5)
         ttk.Label(self, text="폴더 저장은 자동 감시 또는 외부 전송 동의가 아닙니다.").pack()
         actions = ttk.Frame(self)
@@ -152,20 +157,26 @@ class FolderSettings(tk.Toplevel):
             self.status.set("폴더를 선택하고 Source 또는 Target으로 지정하세요.")
         self.poll_id = self.after(50, self.poll)
 
-    def assign(self, variable: tk.StringVar) -> None:
+    def assign(self, variable: tk.Listbox) -> None:
         selection = self.tree.selection()
         if selection and selection[0] in self.paths:
-            variable.set(str(self.paths[selection[0]]))
+            path = str(self.paths[selection[0]])
+            if path not in variable.get(0, "end"):
+                variable.insert("end", path)
         else:
             self.status.set("트리에서 폴더를 선택하세요.")
 
+    def remove(self, box: tk.Listbox) -> None:
+        for index in reversed(box.curselection()):
+            box.delete(index)
+
     def save(self) -> None:
         try:
-            config = folder_config.save_config(self.source.get(), self.output.get())
+            config = folder_config.save_folder_lists(list(self.source.get(0, "end")), list(self.output.get(0, "end")))
         except (ValueError, OSError) as error:
             self.status.set(f"설정 저장 실패: {error}")
             return
-        self.on_saved(config["source_root"], config["output_root"])
+        self.on_saved(config["source_roots"], config["output_roots"])
         self.close()
 
     def reset(self) -> None:
@@ -176,9 +187,9 @@ class FolderSettings(tk.Toplevel):
         except OSError as error:
             self.status.set(f"설정 초기화 실패: {error}")
             return
-        self.source.set("")
-        self.output.set("")
-        self.on_saved("", "")
+        self.source.delete(0, "end")
+        self.output.delete(0, "end")
+        self.on_saved([], [])
         self.status.set("기본 폴더 설정을 초기화했습니다. 실제 폴더와 파일은 유지됩니다.")
 
     def stop(self) -> None:

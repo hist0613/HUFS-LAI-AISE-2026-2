@@ -63,6 +63,11 @@ def load_config(path: Path | None = None) -> FolderConfig | None:
 def save_config(source_root: str, output_root: str, *, path: Path | None = None) -> FolderConfig:
     """검증 후 임시 파일을 교체하여 기존 설정을 보존한다. 지정 폴더는 만들지 않는다."""
     config = validate_folders(source_root, output_root)
+    _write_config(config, path)
+    return config
+
+
+def _write_config(config: dict, path: Path | None) -> None:
     path = config_path() if path is None else path
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
@@ -74,9 +79,57 @@ def save_config(source_root: str, output_root: str, *, path: Path | None = None)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return config
 
 
 def reset_config(path: Path | None = None) -> None:
     """저장된 설정만 지운다. Source/Target 및 내부 파일에는 접근하지 않는다."""
     (config_path() if path is None else path).unlink(missing_ok=True)
+
+
+class MultiFolderConfig(TypedDict):
+    source_roots: list[str]
+    output_roots: list[str]
+
+
+def validate_folder_lists(source_roots: list[str], output_roots: list[str]) -> MultiFolderConfig:
+    """Source 중첩은 중복 감시 방지를 위해 차단하고 Target끼리의 중첩은 허용한다."""
+    for roots in (source_roots, output_roots):
+        if not isinstance(roots, list) or not roots or any(not isinstance(root, str) for root in roots):
+            raise ValueError("Source와 Target은 각각 하나 이상의 폴더 목록이어야 합니다")
+    sources, targets = [], []
+    for source in source_roots:
+        normalized = validate_folders(source, output_roots[0])["source_root"]
+        if any(Path(normalized).is_relative_to(Path(other)) or Path(other).is_relative_to(Path(normalized))
+               for other in sources):
+            raise ValueError("Source끼리는 중복되거나 서로 포함될 수 없습니다")
+        sources.append(normalized)
+    for target in output_roots:
+        for source in sources:
+            normalized = validate_folders(source, target)["output_root"]
+        if Path(normalized) in [Path(other) for other in targets]:
+            raise ValueError("같은 Target을 중복 등록할 수 없습니다")
+        targets.append(normalized)
+    return {"source_roots": sources, "output_roots": targets}
+
+
+def load_folder_lists(path: Path | None = None) -> MultiFolderConfig | None:
+    """이전 단일 폴더 설정은 메모리에서 목록으로 변환한다. 파일은 저장 시에만 갱신한다."""
+    path = config_path() if path is None else path
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (ValueError, UnicodeError) as error:
+        raise ValueError("폴더 설정 파일이 손상되었습니다") from error
+    if isinstance(data, dict) and set(data) == {"source_root", "output_root"}:
+        return validate_folder_lists([data["source_root"]], [data["output_root"]])
+    if not isinstance(data, dict) or set(data) != {"source_roots", "output_roots"}:
+        raise ValueError("폴더 설정 형식이 잘못되었습니다")
+    return validate_folder_lists(data["source_roots"], data["output_roots"])
+
+
+def save_folder_lists(source_roots: list[str], output_roots: list[str], *,
+                      path: Path | None = None) -> MultiFolderConfig:
+    config = validate_folder_lists(source_roots, output_roots)
+    _write_config(config, path)
+    return config

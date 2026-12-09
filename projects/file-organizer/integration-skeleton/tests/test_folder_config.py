@@ -91,3 +91,43 @@ class FolderConfigTests(unittest.TestCase):
         with patch("folder_config.Path.resolve", return_value=self.source):
             with self.assertRaises(ValueError):
                 config.validate_folders(str(self.source), str(self.output))
+
+    def test_multiple_lists_and_legacy_migration(self):
+        self.save()
+        original = self.path.read_bytes()
+        self.assertEqual(config.load_folder_lists(self.path), {
+            "source_roots": [str(self.source.resolve())], "output_roots": [str(self.output.resolve())]})
+        self.assertEqual(self.path.read_bytes(), original)
+        second = self.root / "kakao"
+        second.mkdir()
+        nested = self.output / "2026-2"
+        nested.mkdir()
+        expected = config.save_folder_lists([str(self.source), str(second)],
+                                            [str(self.output), str(nested)], path=self.path)
+        self.assertEqual(config.load_folder_lists(self.path), expected)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), expected)
+        config.reset_config(self.path)
+        self.assertIsNone(config.load_folder_lists(self.path))
+
+    def test_invalid_lists_preserve_settings(self):
+        self.save()
+        original = self.path.read_bytes()
+        nested = self.source / "child"
+        nested.mkdir()
+        cases = [([], [str(self.output)]), ([str(self.source)], []),
+                 (str(self.source), [str(self.output)]), ([1], [str(self.output)]),
+                 ([str(self.source), str(nested)], [str(self.output)]),
+                 ([str(self.source)], [str(self.output), str(self.output)]),
+                 ([str(self.source)], [str(self.output), str(nested)])]
+        for sources, targets in cases:
+            with self.subTest(sources=sources, targets=targets), self.assertRaises(ValueError):
+                config.save_folder_lists(sources, targets, path=self.path)
+            self.assertEqual(self.path.read_bytes(), original)
+
+    def test_invalid_multi_schema_is_reported(self):
+        self.path.parent.mkdir()
+        for value in ({"source_roots": [], "output_roots": []}, {"source_roots": []},
+                      {"source_roots": "bad", "output_roots": []}, [], None):
+            self.path.write_text(json.dumps(value), encoding="utf-8")
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                config.load_folder_lists(self.path)

@@ -76,14 +76,22 @@ def launch(*, demo: bool = False) -> None:
             messagebox.showinfo("처리 안내", str(error), parent=root)
 
     if not demo:
-        def apply_folders(source_root: str, output_root: str) -> None:
-            source.set(source_root)
-            output.set(output_root)
+        configured_sources: list[str] = []
+        configured_targets: list[str] = []
+        summary = tk.StringVar(root, value="기본 Source 0개 / Target 0개")
+
+        def apply_folders(source_roots: list[str], output_roots: list[str]) -> None:
+            configured_sources[:] = source_roots
+            configured_targets[:] = output_roots
+            summary.set(f"기본 Source {len(source_roots)}개 / Target {len(output_roots)}개")
+            # 기존 단일 폴더 수동 작업 화면에는 한 쌍일 때만 기본값을 채운다.
+            source.set(source_roots[0] if len(source_roots) == 1 else "")
+            output.set(output_roots[0] if len(output_roots) == 1 else "")
 
         def restore_folders() -> None:
-            config = folder_config.load_config()
+            config = folder_config.load_folder_lists()
             if config is not None:
-                apply_folders(config["source_root"], config["output_root"])
+                apply_folders(config["source_roots"], config["output_roots"])
 
         settings_window: FolderSettings | None = None
 
@@ -92,9 +100,10 @@ def launch(*, demo: bool = False) -> None:
             if settings_window is not None and settings_window.winfo_exists():
                 settings_window.lift()
                 return
-            settings_window = FolderSettings(root, source.get(), output.get(), apply_folders)
+            settings_window = FolderSettings(root, configured_sources, configured_targets, apply_folders)
 
         ttk.Button(root, text="기본 폴더 설정 · 트리에서 선택", command=open_settings).pack(anchor="w", padx=10, pady=5)
+        ttk.Label(root, textvariable=summary).pack(anchor="w", padx=10)
         root.after_idle(lambda: invoke(restore_folders))
 
     toolbar = ttk.Frame(root)

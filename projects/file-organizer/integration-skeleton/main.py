@@ -11,6 +11,9 @@ def main() -> int:
     mode.add_argument("--gui", action="store_true", help="GUI 기본 화면 열기")
     mode.add_argument("--cli", nargs=2, metavar=("SOURCE", "OUTPUT"), help="CLI 연결 지점")
     parser.add_argument("--demo", action="store_true", help="Mock 데이터로 실행 (실제 파일 작업 없음)")
+    parser.add_argument("--source", default="", help="GUI 시작 시 기본 원본 폴더")
+    parser.add_argument("--output", default="", help="GUI 시작 시 기본 결과 폴더")
+    parser.add_argument("--auto-scan", action="store_true", help="GUI 시작 시 자동 탐색 실행")
     args = parser.parse_args()
     if args.demo and args.cli:
         parser.error("--demo는 고정 샘플을 사용합니다. --cli 경로 옵션을 빼주세요.")
@@ -19,7 +22,7 @@ def main() -> int:
     if args.gui and not_headless:
         from gui import launch
 
-        launch(demo=args.demo)
+        launch(demo=args.demo, source_root=args.source, output_root=args.output, auto_scan=args.auto_scan)
     elif args.demo:
         from demo import run_cli
 

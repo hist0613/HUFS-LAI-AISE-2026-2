@@ -1,26 +1,119 @@
-"""Role C: Windows/Linux 공통 안전 검증. 위반은 ValueError/OSError."""
+"""계획의 경계와 Windows 경로를 검증한다. 실제 작업에서 부모 경로를 다시 잠근다."""
 
+import ntpath
+import os
+from contextlib import ExitStack
+from pathlib import Path, PureWindowsPath
+from uuid import uuid4
+
+import txf
 from models import Plan
 
 
-def check_symlink_permission(output_root: str) -> None:
-    """절대 출력 경로 -> 성공 시 None. TODO: OS별 권한 점검 및 설정 안내 오류.
+def relative_parts(value: str) -> list[str]:
+    if not isinstance(value, str) or "\\" in value:
+        raise ValueError(f"잘못된 상대 경로: {value!r}")
+    parts = value.split("/")
+    for part in parts:
+        reserved = ntpath.isreserved(part) if hasattr(ntpath, "isreserved") else PureWindowsPath(part).is_reserved()
+        if (
+            not part
+            or part in (".", "..")
+            or part.endswith((" ", "."))
+            or reserved
+            or any(ord(c) < 32 or c in '<>:"|?*' for c in part)
+        ):
+            raise ValueError(f"잘못된 상대 경로: {value!r}")
+    return parts
 
-    테스트 링크가 필요하면 원본 외부에서 만들고 정리한다.
-    """
-    raise NotImplementedError("TODO: check_symlink_permission")
+
+def local_path(value: str) -> Path:
+    txf.require_windows()
+    path = PureWindowsPath(value)
+    if not path.is_absolute() or len(path.drive) != 2 or not path.drive[0].isalpha():
+        raise ValueError(f"로컬 드라이브의 절대 경로가 필요합니다: {value!r}")
+    for part in path.parts[1:]:
+        relative_parts(part)
+    return Path(path)
+
+
+def _validate_dirs(path: Path) -> None:
+    for parent in (*reversed(path.parents), path):
+        if os.path.lexists(parent) and (parent.lstat().st_file_attributes & 0x400 or not parent.is_dir()):
+            raise ValueError(f"경로가 링크 또는 일반 파일을 지납니다: {parent}")
 
 
 def validate_roots(source_root: str, output_root: str) -> None:
-    """두 절대 루트 -> None. TODO: 같은 경로/상하위 중첩을 실제 경로로 차단."""
-    raise NotImplementedError("TODO: validate_roots")
+    source, output = local_path(source_root), local_path(output_root)
+    for root in (source, output):
+        _validate_dirs(root)
+    if not source.is_dir():
+        raise FileNotFoundError(source)
+    a, b = source.resolve(), output.resolve()
+    if a.is_relative_to(b) or b.is_relative_to(a):
+        raise ValueError("원본과 결과 폴더가 겹칩니다.")
+    for root in (source, output):
+        txf.check_volume(root)
 
 
 def validate_plan(plan: Plan) -> None:
-    """Plan -> None. TODO: 루트, ID 매핑, 선택 여부, 경로 이탈, action 검증.
+    try:
+        _validate_plan(plan)
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Plan 필드가 누락되었거나 형식이 잘못되었습니다.") from exc
 
-    심링크/junction을 포함한 실제 경로 확인; move는 같은 볼륨으로 제한.
-    파일당 계획 1개, 계획 내 action 통일. 이름 충돌 해결 전에도 호출 가능.
-    실행 직전 존재/충돌/원본 상태 재확인은 executor의 책임이다.
-    """
-    raise NotImplementedError("TODO: validate_plan")
+
+def _validate_plan(plan: Plan) -> None:
+    validate_roots(plan["source_root"], plan["output_root"])
+    source, output = Path(plan["source_root"]), Path(plan["output_root"])
+    files, paths = set(), set()
+    if not isinstance(plan["files"], list) or not isinstance(plan["items"], list):
+        raise ValueError("계획의 파일과 항목은 목록이어야 합니다.")
+    for file in plan["files"]:
+        path = PureWindowsPath(*relative_parts(file["rel_path"]))
+        _validate_dirs((source / path).parent)
+        fid = file["file_id"]
+        if (
+            not isinstance(fid, str)
+            or not fid
+            or fid in files
+            or path in paths
+            or file["selected"] is not True
+            or type(file["size_bytes"]) is not int
+            or file["size_bytes"] < 0
+            or not isinstance(file["mtime"], str)
+        ):
+            raise ValueError("원본 파일 ID, 선택 여부 또는 경로가 잘못되었습니다.")
+        files.add(fid)
+        paths.add(path)
+    ids, planned, actions = set(), set(), set()
+    for item in plan["items"]:
+        pid, fid = item["plan_id"], item["file_id"]
+        target = output.joinpath(*relative_parts(item["target_rel_path"]))
+        _validate_dirs(target.parent)
+        if (
+            not isinstance(pid, str)
+            or not pid
+            or pid in ids
+            or fid not in files
+            or fid in planned
+            or type(item["approved"]) is not bool
+            or item["action"] not in ("symlink", "move")
+        ):
+            raise ValueError("잘못된 계획 항목 또는 중복 ID입니다.")
+        ids.add(pid)
+        planned.add(fid)
+        actions.add(item["action"])
+    if len(actions) > 1:
+        raise ValueError("하나의 계획에는 실행 방식이 하나여야 합니다.")
+    if "move" in actions and source.anchor.lower() != output.anchor.lower():
+        raise ValueError("실제 이동은 같은 볼륨에서만 가능합니다.")
+
+
+def check_symlink_permission(output_root: str) -> None:
+    root = local_path(output_root)
+    with txf.transaction() as tx, ExitStack() as locks:
+        txf.pin_dirs(root, tx, locks)
+        probe = str(root / (".japa-check-" + uuid4().hex))
+        txf.fs.CreateSymbolicLink(probe, str(root / "probe-target"), Transaction=tx)
+        txf.fs.DeleteFileW(probe, Transaction=tx)

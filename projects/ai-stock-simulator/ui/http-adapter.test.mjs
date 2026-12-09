@@ -15,7 +15,7 @@ const syncRequest = (method, url, body) => JSON.parse(execFileSync(process.execP
 `], { encoding: "utf8" }));
 
 test("서버 어댑터는 계약 메서드로 주문·취소·턴·재시작을 처리한다", async (t) => {
-  const server = spawn(process.execPath, [serverEntry], { env: { ...process.env, PORT: String(PORT), SEED: "2026" } });
+  const server = spawn(process.execPath, [serverEntry], { env: { ...process.env, PORT: String(PORT), SEED: "2026", AI_NEWS: "off" } }); // AI 끔: 실제 Ollama 호출과 턴마다 자동 뉴스 없이 결과가 같게
   t.after(() => server.kill());
   await once(server.stdout, "data");
 
@@ -46,6 +46,9 @@ test("서버 어댑터는 계약 메서드로 주문·취소·턴·재시작을 
   assert.equal(news.ok, true);
   assert.equal(adapter.getState().events[0].headline, "예제 호재");
   assert.ok(adapter.getState().stocks[0].candles.at(-1).close > previousClose);
+  const ai = adapter.generateNews("samsong"); // AI가 꺼져 있으면 서버가 예제 뉴스로 대신한다
+  assert.deepEqual([ai.ok, ai.code, ai.event.stockId], [true, "EXAMPLE", "samsong"]);
+  assert.match(adapter.getState().events[0].headline, /^\[예제\] 삼송전자/);
 });
 
 test("서버가 없으면 만들지 않고, 요청이 끊기면 상태를 유지한 채 실패를 돌려준다", () => {

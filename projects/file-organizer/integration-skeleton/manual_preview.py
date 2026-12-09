@@ -67,7 +67,7 @@ class ManualPreviewWindow(tk.Toplevel):
         self.inputs = []
         for row, (label, variable) in enumerate((("LLM 서버 주소 (endpoint)", self.endpoint), ("모델", self.model))):
             ttk.Label(self, text=label).grid(row=row, column=0, sticky="w", padx=10, pady=4)
-            entry = ttk.Entry(self, textvariable=variable)
+            entry = ttk.Entry(self, textvariable=variable, state="readonly")
             entry.grid(row=row, column=1, sticky="ew", padx=10, pady=4)
             self.inputs.append(entry)
         ttk.Label(self, text="서버에 전송할 파일 정보와 Target 하위 폴더").grid(
@@ -101,7 +101,7 @@ class ManualPreviewWindow(tk.Toplevel):
             return
         endpoint, model = self.endpoint.get().strip(), self.model.get().strip()
         if not endpoint or not model:
-            self.status.set("전송할 서버 주소와 모델을 입력하세요.")
+            self.status.set("메인 화면의 LLM 연결 설정을 저장한 뒤 검토 창을 다시 여세요.")
             return
         self.on_settings(endpoint, model)
         self.status.set("동의한 요청을 전송하고 분류 응답을 기다리는 중입니다.")

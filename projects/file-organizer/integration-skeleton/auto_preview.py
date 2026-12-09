@@ -28,7 +28,8 @@ def perform(outbox: queue.Queue, name: str, operation: Callable[[], object]) -> 
 class ReviewWindow(tk.Toplevel):
     def __init__(self, parent: tk.Misc, review: AutoReview, *,
                  on_results: Callable[[list[ExecutionResult]], None] | None = None,
-                 on_status: Callable[[str], None] | None = None) -> None:
+                 on_status: Callable[[str], None] | None = None,
+                 connection: tuple[str, str] | None = None) -> None:
         super().__init__(parent)
         self.title("신규 파일 분류 · 전송 동의 및 정리 계획 검토")
         self.geometry("1050x720")
@@ -38,8 +39,11 @@ class ReviewWindow(tk.Toplevel):
         self.outbox = queue.Queue()
         self.closed, self.busy = False, False
         self.stage = "preparing"
-        self.endpoint = tk.StringVar(self, value=os.environ.get("JAPA_LLM_ENDPOINT", DEFAULT_LLM_ENDPOINT))
-        self.model = tk.StringVar(self, value=os.environ.get("JAPA_LLM_MODEL", DEFAULT_LLM_MODEL))
+        endpoint, model = connection if connection is not None else (
+            os.environ.get("JAPA_LLM_ENDPOINT", DEFAULT_LLM_ENDPOINT),
+            os.environ.get("JAPA_LLM_MODEL", DEFAULT_LLM_MODEL))
+        self.endpoint = tk.StringVar(self, value=endpoint)
+        self.model = tk.StringVar(self, value=model)
         self.mode = tk.StringVar(self, value="symlink")
         self.status = tk.StringVar(self, value="신규 파일과 Target 구조를 확인하는 중입니다…")
         self.inputs = []
@@ -47,7 +51,7 @@ class ReviewWindow(tk.Toplevel):
             row = ttk.Frame(self)
             row.pack(fill="x", padx=10, pady=3)
             ttk.Label(row, text=label, width=24).pack(side="left")
-            entry = ttk.Entry(row, textvariable=variable)
+            entry = ttk.Entry(row, textvariable=variable, state="readonly")
             entry.pack(fill="x", expand=True)
             self.inputs.append(entry)
         row = ttk.Frame(self)
@@ -120,7 +124,7 @@ class ReviewWindow(tk.Toplevel):
                     self.review.results[int(selection[0])]["status"] == "COMMITTED")
         self.rollback_button.configure(state="normal" if can_undo else "disabled")
         for entry in self.inputs:
-            entry.configure(state="normal" if self.stage == "consent" and not self.busy else "disabled")
+            entry.configure(state="readonly" if self.stage == "consent" and not self.busy else "disabled")
         self.mode_box.configure(state="readonly" if self.stage == "consent" and not self.busy else "disabled")
 
     def submit(self, name: str, operation: Callable[[], object]) -> None:
@@ -135,7 +139,7 @@ class ReviewWindow(tk.Toplevel):
             return
         endpoint, model = self.endpoint.get().strip(), self.model.get().strip()
         if not endpoint or not model:
-            self.status.set("전송할 서버 endpoint와 모델을 입력하세요.")
+            self.status.set("메인 화면의 LLM 연결 설정을 저장한 뒤 검토 창을 다시 여세요.")
             return
         action = self.mode.get()
         if action == "move" and not messagebox.askyesno("실제 이동 모드", MOVE_WARNING, parent=self):

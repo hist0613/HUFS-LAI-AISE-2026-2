@@ -14,6 +14,7 @@ import classifier
 import executor
 import folder_config
 import journal
+import llm_settings
 import planner
 import safety
 import scanner
@@ -569,6 +570,7 @@ def _connect_live_gui(
     *,
     action_options: ttk.Frame,
     auto_scan: bool = False,
+    get_connection: Callable[[], tuple[str, str]] | None = None,
 ) -> None:
     """실제 GUI 위젯에 상태 갱신, 폴더 트리 선택, 드래그앤드랍 이벤트를 연결한다."""
     configure_options(
@@ -792,7 +794,7 @@ def _connect_live_gui(
         selection = _manual_selection(source.get(), output.get())
         _discard_plan()
         revision = _STATE["revision"]
-        _STATE["last_notice"] = "전송 확인 창에서 LLM 서버와 모델을 선택하세요."
+        _STATE["last_notice"] = "전송 확인 창에서 서버 주소와 전송 내용을 확인하세요."
         refresh()
 
         def accept(plan: Plan) -> None:
@@ -800,7 +802,7 @@ def _connect_live_gui(
             refresh()
 
         preview_window = ManualPreviewWindow(
-            root, selection, _STATE["endpoint"], _STATE["model"],
+            root, selection, *(get_connection() if get_connection else (_STATE["endpoint"], _STATE["model"])),
             is_current=lambda: _STATE["revision"] == revision,
             on_settings=lambda endpoint, model: _STATE.update(endpoint=endpoint, model=model),
             on_plan=accept,
@@ -902,6 +904,10 @@ def launch(
     source = tk.StringVar(root, value=source_root)
     output = tk.StringVar(root, value=output_root)
     batch_window: ManualBatchWindow | None = None
+    connection = {"endpoint": "", "model": ""}
+
+    def get_connection() -> tuple[str, str]:
+        return connection["endpoint"], connection["model"]
 
     def preview_folder(variable: tk.StringVar) -> None:
         folder = variable.get()
@@ -924,6 +930,28 @@ def launch(
 
     if not demo:
         automatic = ttk.Frame(page.content, name="automatic")
+        llm_panel = ttk.LabelFrame(page.content, text="LLM 연결 · default / manual 공통", name="llm")
+        llm_panel.pack(fill="x", padx=10, pady=(10, 0))
+        connection_summary = tk.StringVar(root, value="LLM 연결 설정이 필요합니다.")
+        connection_window = None
+
+        def apply_connection(config: dict[str, str]) -> None:
+            connection.update(config)
+            connection_summary.set(f"서버: {config['endpoint']}\n모델: {config['model']}")
+
+        def open_connection() -> None:
+            nonlocal connection_window
+            if connection_window is not None and connection_window.winfo_exists():
+                connection_window.lift()
+                return
+            connection_window = llm_settings.ConnectionSettings(root, connection, apply_connection)
+
+        ttk.Button(llm_panel, text="LLM 연결 설정", command=open_connection).pack(side="right", padx=8, pady=6)
+        ttk.Label(llm_panel, textvariable=connection_summary, wraplength=770).pack(side="left", padx=8, pady=6)
+        try:
+            apply_connection(llm_settings.load())
+        except (OSError, ValueError) as error:
+            connection_summary.set(f"LLM 설정 확인 필요: {error}")
         automatic.pack(fill="x", padx=10, pady=10)
         automatic_title = ttk.Label(automatic, text="default 폴더 · 자동 분류할 폴더", font=("", 11, "bold"))
         automatic_title.pack(anchor="w")
@@ -967,7 +995,7 @@ def launch(
             nonlocal watch_window
             if watch_window is None or not watch_window.winfo_exists():
                 watch_window = WatchWindow(root, lambda: (configured_sources[:], configured_targets[:]),
-                                           on_state=sync_watch, on_results=receive_results)
+                                           on_state=sync_watch, on_results=receive_results, get_connection=get_connection)
                 watch_window.auto_review.set(True)
                 watch_window.protocol("WM_DELETE_WINDOW", watch_window.withdraw)
                 watch_window.withdraw()
@@ -1054,6 +1082,7 @@ def launch(
                 root, [source.get()] if source.get().strip() else [],
                 [output.get()] if output.get().strip() else [], options=options,
                 on_results=receive_results, endpoint=_STATE["endpoint"], model=_STATE["model"],
+                get_connection=get_connection,
             )
 
         ttk.Button(manual, text="여러 폴더 정리 (Source / Target)", command=open_manual_batch).pack(anchor="w")
@@ -1167,6 +1196,7 @@ def launch(
         _connect_live_gui(
             root, source, output, files, *comparison_trees, history, buttons, status_var, invoke,
             action_options=action_options, auto_scan=auto_scan,
+            get_connection=get_connection,
         )
     page.bind_wheel()
     root.mainloop()

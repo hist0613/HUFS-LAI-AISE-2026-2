@@ -8,10 +8,12 @@ from unittest.mock import patch
 import pytest
 
 import gui
+import llm_settings
 import planner
 import safety
 from manual_preview import ManualPreviewWindow
 from test_background import pump
+from test_gui_modes import control
 from test_gui_manual_review import descendants, manual_review
 
 
@@ -24,7 +26,7 @@ def open_preview(root, buttons):
     return window
 
 
-def test_manual_preview_sends_displayed_payload_to_chosen_host_and_model(manual_review, monkeypatch):
+def test_manual_preview_sends_displayed_payload_to_chosen_host_and_model(manual_review, monkeypatch, tmp_path):
     root, buttons, _, _, plan = manual_review
     (Path(plan["output_root"]) / "meeting-notes").mkdir()
     monkeypatch.delenv("JAPA_LLM_API_KEY", raising=False)
@@ -52,14 +54,19 @@ def test_manual_preview_sends_displayed_payload_to_chosen_host_and_model(manual_
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+            monkeypatch.setattr(llm_settings, "config_path", lambda: tmp_path / "llm.json")
+            control(root, "LLM 연결 설정").invoke()
+            settings = next(w for w in root.winfo_children() if isinstance(w, llm_settings.ConnectionSettings))
+            settings.fields["endpoint"].set(endpoint)
+            settings.fields["model"].set("manual-model")
+            settings.save()
             window = open_preview(root, buttons)
             shown = json.loads(window.payload.get("1.0", "end"))
             assert shown["output_dirs"] == ["meeting-notes"]
             assert len(shown["files"]) == 3 and shown["excerpts"] == []
             assert not received
-            endpoint = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
-            window.endpoint.set(endpoint)
-            window.model.set("manual-model")
+            assert window.endpoint.get() == endpoint and window.model.get() == "manual-model"
             window.send_button.invoke()
             window.send_button.invoke()
             tick = []

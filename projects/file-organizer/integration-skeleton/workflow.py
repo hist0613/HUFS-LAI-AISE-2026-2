@@ -19,7 +19,7 @@ def create_plan(
     """선택 파일 -> 미승인 계획. LLM request는 전송 동의 후에만 전달한다.
 
     rules/method 인자 없이 LLM만 호출한다. CLI/GUI는 요청별 전송 동의를 먼저 받는다.
-    실제 API 호출과 safety 내부 검증은 아직 담당 모듈에서 구현해야 한다.
+    실제 경로 경계 검증은 아직 safety 모듈에서 구현해야 한다.
     """
     safety.validate_roots(source_root, output_root)
     if action not in ("symlink", "move"):

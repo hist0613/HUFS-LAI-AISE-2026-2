@@ -1,9 +1,11 @@
 """분류기 독립 테스트. 디스크, planner, 실제 추론 엔진을 사용하지 않는다."""
 
 import json
+import io
 import unittest
 from copy import deepcopy
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 import classifier
 from models import LLMRequest, ScannedFile
@@ -77,9 +79,11 @@ class LLMTests(unittest.TestCase):
                          {"file_id": "f2", "text": "실패", "error": "추출 오류"}],
         }
 
-    def test_real_engine_is_explicitly_unimplemented(self):
-        with self.assertRaises(NotImplementedError):
-            classifier.classify_llm(self.request, **ARGS)
+    def test_invalid_endpoint_blocks_network(self):
+        with patch("classifier.build_opener") as opener:
+            with self.assertRaises(RuntimeError):
+                classifier.classify_llm(self.request, **ARGS)
+            opener.assert_not_called()
 
     def test_prompt_metadata_and_excerpt_filter(self):
         before = deepcopy(self.request)
@@ -142,6 +146,80 @@ class LLMTests(unittest.TestCase):
                 self.request["files"] = files
                 self.assertEqual(classifier.classify_llm(self.request, **ARGS), [])
                 call.assert_not_called()
+
+
+def completion(content: object = "[]", finish: str = "stop") -> bytes:
+    return json.dumps({"choices": [{"finish_reason": finish, "message": {"content": content}}]}).encode("utf-8")
+
+
+@patch.dict("os.environ", {"JAPA_LLM_ENDPOINT": "https://llm.invalid/v1/chat/completions",
+                           "JAPA_LLM_MODEL": "test-model"}, clear=True)
+class APITests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch("classifier.build_opener")
+        self.factory = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.open = self.factory.return_value.open
+        self.open.return_value = io.BytesIO(completion(json.dumps([ROW])))
+
+    def test_env_settings_payload_and_real_parser(self):
+        request = {"files": [sample(), sample("f2", selected=False)], "output_dirs": [], "excerpts": []}
+        with patch.dict("os.environ", {"JAPA_LLM_TIMEOUT": "6.5", "JAPA_LLM_API_KEY": "dummy-key"}):
+            items = classifier.classify_llm(request, endpoint="", model="")
+        self.open.assert_called_once()
+        sent = self.open.call_args.args[0]
+        self.assertEqual(sent.full_url, "https://llm.invalid/v1/chat/completions")
+        self.assertEqual(sent.get_method(), "POST")
+        self.assertEqual(sent.get_header("Authorization"), "Bearer dummy-key")
+        self.assertEqual(self.open.call_args.kwargs["timeout"], 6.5)
+        payload = json.loads(sent.data)
+        self.assertEqual(payload["model"], "test-model")
+        self.assertIs(payload["stream"], False)
+        self.assertEqual(payload["messages"][0], {"role": "system", "content": classifier._INSTRUCTIONS})
+        self.assertEqual(payload["messages"][1]["role"], "user")
+        self.assertEqual([f["file_id"] for f in json.loads(payload["messages"][1]["content"])["files"]], ["f1"])
+        self.assertNotIn("dummy-key", sent.data.decode())
+        self.assertEqual(items, [dict(ROW, plan_id="p_0001", action="symlink", approved=False)])
+
+    def test_explicit_settings_override_environment_without_auth(self):
+        classifier._call_llm("system", "{}", endpoint="https://other.invalid/chat", model="explicit")
+        sent = self.open.call_args.args[0]
+        self.assertEqual(sent.full_url, "https://other.invalid/chat")
+        self.assertEqual(json.loads(sent.data)["model"], "explicit")
+        self.assertIsNone(sent.get_header("Authorization"))
+        self.assertEqual(self.open.call_args.kwargs["timeout"], 30)
+        handler = self.factory.call_args.args[0]
+        self.assertIsNone(handler.redirect_request(sent, None, 302, "Found", {}, "https://else.invalid"))
+
+    def test_bad_settings_block_network(self):
+        cases = [("ENDPOINT", value) for value in ("", "file:///tmp/x", "https://user:pass@host/x",
+                  "https://host/x#fragment", "https://host:bad/x", "http://[bad")]
+        cases += [("MODEL", " ")] + [("TIMEOUT", value) for value in ("", "bad", "0", "-1", "nan", "inf")]
+        for key, value in cases:
+            with self.subTest(key=key, value=value), patch.dict("os.environ", {"JAPA_LLM_" + key: value}):
+                with self.assertRaises(RuntimeError):
+                    classifier._call_llm("system", "{}", endpoint="", model="")
+                self.factory.assert_not_called()
+
+    def test_network_errors_are_not_retried_or_exposed(self):
+        errors = [TimeoutError("private"), URLError("private")] + [
+            HTTPError("https://private", code, "private", {}, None) for code in (302, 401, 500)]
+        for error in errors:
+            self.open.reset_mock()
+            self.open.side_effect = error
+            with self.subTest(error=type(error).__name__), self.assertRaises(RuntimeError) as caught:
+                classifier._call_llm("system", "{}", endpoint="", model="")
+            self.open.assert_called_once()
+            self.assertNotIn("private", str(caught.exception))
+
+    def test_bad_empty_truncated_and_oversized_responses(self):
+        cases = [b"", b"{", b"null", b"[]", b"{}", b'{"choices": []}', b'{"choices": [null]}', b"\xff",
+                 completion(None), completion(" "), completion("[]", "length"),
+                 b"x" * (classifier._MAX_RESPONSE_BYTES + 1)]
+        for raw in cases:
+            self.open.return_value = io.BytesIO(raw)
+            with self.subTest(prefix=raw[:40]), self.assertRaises(RuntimeError):
+                classifier._call_llm("system", "{}", endpoint="", model="")
 
 
 if __name__ == "__main__":

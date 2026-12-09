@@ -1,6 +1,7 @@
 """공유 연결 코드. CLI/GUI는 같은 함수를 쓰고 분류 알고리즘을 갖지 않는다."""
 
 from pathlib import Path
+from threading import Event
 
 import classifier
 import planner
@@ -60,7 +61,7 @@ def prepare_review(plan: Plan) -> Plan:
 def create_target_plans(source_root: str, output_roots: list[str], files: list[ScannedFile], *,
                         request: MultiTargetRequest, reviewed_targets: dict[str, str],
                         action: Action = "symlink", endpoint: str = "",
-                        model: str = "") -> tuple[list[Plan], list[str]]:
+                        model: str = "", cancelled: Event | None = None) -> tuple[list[Plan], list[str]]:
     """전송 동의된 요청 -> Target별 미승인 Plan과 분류 보류 ID. 파일 실행은 하지 않는다.
 
     reviewed_targets는 요청 검토 시 보관한 로컬 ID/절대 경로 매핑이며 서버에 보내지 않는다.
@@ -75,7 +76,11 @@ def create_target_plans(source_root: str, output_roots: list[str], files: list[S
         raise ValueError("선택 파일 또는 Target 후보가 변경되었습니다. 다시 검토하고 전송에 동의하세요")
     for output_root in mapping.values():
         safety.validate_roots(source_root, output_root)
+    if cancelled is not None and cancelled.is_set():
+        raise ValueError("분류 요청이 취소되었습니다")
     groups = classifier.classify_targets(request, endpoint=endpoint, model=model)
+    if cancelled is not None and cancelled.is_set():
+        raise ValueError("취소된 요청의 응답은 사용하지 않습니다")
     selected = {file["file_id"]: file for file in current["files"]}
     plans: list[Plan] = []
     assigned: set[str] = set()

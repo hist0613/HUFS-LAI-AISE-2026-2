@@ -1,4 +1,4 @@
-"""신규 파일 감지 창. 메인 스레드는 표시만 하고 LLM 전송은 아직 수행하지 않는다."""
+"""신규 파일 감지와 요청별 전송 동의·분류 검토 창을 연결한다."""
 
 import queue
 import threading
@@ -8,6 +8,8 @@ from tkinter import ttk
 
 import folder_config
 from watch_monitor import FileMonitor, WatchNotice
+from auto_review import AutoReview
+from auto_preview import ReviewWindow
 
 
 def run_session(sources: list[str], targets: list[str], recursive: bool,
@@ -50,6 +52,9 @@ class WatchWindow(tk.Toplevel):
         self.stop_requested = threading.Event()
         self.ready: dict[tuple[str, str], WatchNotice] = {}
         self.rows: dict[tuple[str, str], str] = {}
+        self.review_window: ReviewWindow | None = None
+        self.handled: set[tuple] = set()
+        self.auto_review = tk.BooleanVar(self, value=False)
         self.status = tk.StringVar(self, value="저장된 모든 Source를 감시합니다. 프로그램 종료 시 감시도 종료됩니다.")
         self.recursive = tk.BooleanVar(self, value=False)
         bar = ttk.Frame(self)
@@ -60,7 +65,11 @@ class WatchWindow(tk.Toplevel):
         self.stop_button.pack(side="left", padx=5)
         self.recursive_box = ttk.Checkbutton(bar, text="하위 폴더 포함", variable=self.recursive)
         self.recursive_box.pack(side="left")
-        ttk.Label(self, text="파일 감지만 수행합니다. 본문 읽기·LLM 전송·파일 이동은 하지 않습니다.").pack()
+        options = ttk.Frame(self)
+        options.pack(fill="x", padx=10)
+        ttk.Checkbutton(options, text="새 파일 자동 분류 검토 창 표시", variable=self.auto_review).pack(side="left")
+        ttk.Button(options, text="선택 파일 분류 검토", command=self.open_review).pack(side="left", padx=5)
+        ttk.Label(self, text="분류 요청마다 서버와 전송 내용을 확인합니다. 승인 전에는 파일을 변경하지 않습니다.").pack()
         self.tree = ttk.Treeview(self, columns=("source", "path", "state"), show="headings")
         for key, label in (("source", "Source"), ("path", "신규 파일"), ("state", "상태")):
             self.tree.heading(key, text=label)
@@ -77,6 +86,7 @@ class WatchWindow(tk.Toplevel):
         self.notices = queue.Queue()
         self.stop_requested = threading.Event()
         self.ready.clear()
+        self.handled.clear()
         self.rows.clear()
         self.tree.delete(*self.tree.get_children())
         self.phase = "starting"
@@ -89,6 +99,7 @@ class WatchWindow(tk.Toplevel):
                          self.stop_requested, self.notices), daemon=True, name="japa-watch-session").start()
 
     def stop(self) -> None:
+        self.invalidate_review()
         self.stop_requested.set()
         self.ready.clear()
         if self.phase != "stopped":
@@ -115,6 +126,7 @@ class WatchWindow(tk.Toplevel):
                 self.phase = "running"
                 self.status.set("감시 중 · 새 파일이 안정화되면 목록에 표시합니다.")
             elif notice.kind == "stopped":
+                self.invalidate_review()
                 self.phase = "stopped"
                 self.start_button.configure(state="normal")
                 self.stop_button.configure(state="disabled")
@@ -131,13 +143,51 @@ class WatchWindow(tk.Toplevel):
                 else:
                     self.rows[key] = self.tree.insert("", "end", values=values)
             elif notice.kind == "invalidated":
+                if self.review_window is not None and self.review_window.winfo_exists():
+                    review = self.review_window.review
+                    if not review.attempted and any((item.source_root, item.rel_path) == key for item in review.notices):
+                        self.review_window.invalidate()
                 self.ready.pop(key, None)
                 if key in self.rows:
                     self.tree.item(self.rows[key], values=(*key, notice.message))
+        if self.auto_review.get() and self.phase == "running":
+            self.open_review(automatic=True)
         self.poll_id = self.after(100, self.poll)
+
+    def invalidate_review(self) -> None:
+        if self.review_window is not None and self.review_window.winfo_exists():
+            self.review_window.invalidate()
+
+    def open_review(self, *, automatic: bool = False) -> None:
+        if self.review_window is not None and self.review_window.winfo_exists():
+            if not automatic:
+                self.review_window.lift()
+            return
+        if self.phase != "running":
+            self.status.set("감시 중인 신규 파일만 분류 검토할 수 있습니다.")
+            return
+        selected_rows = set(self.tree.selection())
+        candidates = [notice for key, notice in self.ready.items()
+                      if (not automatic and self.rows.get(key) in selected_rows)
+                      or (automatic and (key, notice.signature) not in self.handled)]
+        if not candidates:
+            if not automatic:
+                self.status.set("분류할 신규 파일을 목록에서 선택하세요.")
+            return
+        root = candidates[0].source_root
+        batch = [notice for notice in candidates if notice.source_root == root]
+        sources, targets = self.configuration()
+        try:
+            review = AutoReview(batch, targets, source_roots=sources)
+        except ValueError as error:
+            self.status.set(str(error))
+            return
+        self.handled.update(((notice.source_root, notice.rel_path), notice.signature) for notice in batch)
+        self.review_window = ReviewWindow(self, review)
 
     def shutdown(self) -> None:
         if not self.closed:
+            self.invalidate_review()
             self.closed = True
             self.stop_requested.set()
             self.ready.clear()

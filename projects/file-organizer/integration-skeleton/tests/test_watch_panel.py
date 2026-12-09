@@ -4,6 +4,8 @@ import queue
 import threading
 import tkinter as tk
 import unittest
+
+import pytest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -13,19 +15,8 @@ from watch_monitor import WatchNotice
 from test_contracts import sample_file
 
 
+@pytest.mark.usefixtures("gui_root")
 class WatchWindowTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        try:
-            cls.root = tk.Tk()
-        except tk.TclError as error:
-            raise unittest.SkipTest(f"tk 초기화 불가: {error}")
-        cls.root.withdraw()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.root.destroy()
-
     def setUp(self):
         self.window = watch_panel.WatchWindow(self.root, lambda: (["source"], ["target"]))
         self.window.withdraw()
